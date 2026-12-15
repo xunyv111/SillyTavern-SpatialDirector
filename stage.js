@@ -75,7 +75,7 @@ export function stage(canvas,get,choose,change,signal){
    }
    for(const k of scene.items){
      const [x,z,b,t,d]=props[k]
-     box(x,0,z,b,t,d)
+     box(x,k==='黑板'?.88:0,z,b,t,d)
      if(k==='沙发'||k==='单人椅')box(x,t,z+Math.sign(z)*d*.44,b,.48,.12)
    }
    scene.people.forEach((a,i)=>{

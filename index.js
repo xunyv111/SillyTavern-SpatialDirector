@@ -49,7 +49,7 @@ export function onActivate(){
  <button id="spatial-director-open" type="button">打开空间导演</button>`
  root.id=id;root.hidden=true;root.setAttribute('role','dialog');root.setAttribute('aria-label','空间导演')
  root.innerHTML=`<header><strong>空间导演</strong><small>SPATIAL DIRECTOR</small><div class="sd-controls"><button data-minus title="缩小窗口">−</button><button data-fit title="窗口复位">复位</button><button data-plus title="放大窗口">＋</button><button data-min title="收起为悬浮球">收起</button><button data-close title="关闭窗口，保留悬浮球">关闭</button></div></header>
- <main><section><canvas></canvas><nav><button data-home>视角复位</button><button data-top>俯视</button></nav>
+ <main><section><canvas></canvas><div data-summary role="status"></div><nav><button data-home>视角复位</button><button data-top>俯视</button></nav>
  <div class="sd-hint">拖空白旋转 · 拖人物移动 · 滚轮缩放</div></section>
  <aside><div data-review><b>待确认</b><p>确认后才会进场并写入提示。</p><div data-candidates></div></div><b>场内人物</b><div data-list></div>
  <form><input maxlength="24" placeholder="输入姓名" required><button>添加</button><button type="button" data-rename>改名</button></form>
@@ -80,6 +80,9 @@ export function onActivate(){
    const text=prefs.ai?instructions(scene):describe(scene)
    inject(prefs.active&&prefs.inject?text:'')
    if(root.hidden)return
+   const summary=$('[data-summary]')
+   summary.textContent=(scene.room?scene.room+' · ':'')+scene.people.length+' 人在场'+(prefs.ai&&(!scene.people.length||/未应用|未闭合|未收到/.test(scene.status))?' · '+scene.status:'')
+   summary.classList.toggle('sd-warning',/未应用|未闭合/.test(scene.status))
    const candidates=[...scene.candidates].reverse()
    $('[data-review]').hidden=!candidates.length
    $('[data-candidates]').replaceChildren(...candidates.slice(0,40).map(name=>{

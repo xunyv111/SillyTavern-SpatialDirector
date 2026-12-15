@@ -62,3 +62,7 @@
 #spatial-director [data-candidates]>div{display:flex;gap:6px;margin-top:4px}
 #spatial-director [data-candidates] button:first-child{flex:1;color:#61e3ce;text-align:left}
 #spatial-director-settings [data-locate]{border:1px solid #34485d;background:#1e2c3f;color:#61e3ce;padding:6px 10px;border-radius:7px;cursor:pointer}
+
+#spatial-director [data-summary]{position:absolute;top:12px;right:12px;max-width:calc(100% - 184px);border-radius:8px;padding:6px 9px;color:#77eddb;background:#102633e8;font-size:12px;line-height:1.4;pointer-events:none;overflow-wrap:anywhere}
+#spatial-director [data-summary].sd-warning{color:#ffcf96;background:#38281bee}
+@container(max-width:460px){#spatial-director [data-summary]{top:56px;left:12px;right:auto;max-width:calc(100% - 42px)}}

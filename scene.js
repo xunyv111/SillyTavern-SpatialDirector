@@ -1,11 +1,12 @@
 export const poses=['站立','坐姿','蹲下','单膝跪','躺卧','俯身']
 export const props={
+ 课桌:[1.55,0,1.15,.76,.62],黑板:[0,-3,3.4,1.18,.08],窗台:[-2.9,0,.32,.92,2.4],
  沙发:[0,-1.4,2.3,.4,.85],单人椅:[0,1.4,.78,.4,.76],
  茶几:[0,0,1.6,.42,.8],桌子:[0,0,1.8,.74,.9],落地窗:[0,-3,4,2.4,.06],床:[2.3,0,1.55,.48,2.2]
 }
 export const safe=s=>typeof s==='string' && /^[\p{L}\d_· -]{1,24}$/u.test(s) && !!s.trim()
 export const clamp=(n,a,b)=>Math.max(a,Math.min(b,n))
-const anchors={沙发:[0,-1.4,0],单人椅:[0,1.4,180],椅子:[0,1.4,180],落地窗:[0,-2.45,0],床:[2.3,0,-90],门口:[-3,1,90]}
+const anchors={课桌:[1.55,.66,180],黑板:[0,-2.38,0],窗台:[-2.4,0,90],沙发:[0,-1.4,0],单人椅:[0,1.4,180],椅子:[0,1.4,180],落地窗:[0,-2.45,0],床:[2.3,0,-90],门口:[-3,1,90]}
 const fixedPlace=p=>Object.hasOwn(anchors,p)||['沙发前','单人椅前','椅子前'].includes(p)
 const actions=/^(?:正|也|仍|又|慢慢|轻轻|刚刚|从|在|把|将|向|朝|站|走|坐|躺|蹲|跪|靠|抱|转|抬|低|看|俯|伸|接|放|退|移|递|来|离开|面向|背对|双手|推开|起身)/
 // Only infer names attached to an observable action. Never split ordinary words at 将/把/从.
@@ -157,8 +158,9 @@ function applyCommand(s,row){
  if(op==='SCENE'){
    check((row.length===2||row.length===3)&&safe(id),'场景名不合法')
    const items=row.length===2?[]:x
-   check(Array.isArray(items)&&items.every(k=>typeof k==='string'&&Object.hasOwn(props,k)),'家具名称无效')
-   s.room=id;s.people=s.people.filter(a=>a.locked);s.items=new Set(items)
+   check(Array.isArray(items)&&items.length<=32&&items.every(safe),'家具列表无效')
+   for(const k of items)if(!Object.hasOwn(props,k))s.notes.add('未绘制家具：'+k)
+   s.room=id;s.people=s.people.filter(a=>a.locked);s.items=new Set(items.filter(k=>Object.hasOwn(props,k)))
    return
  }
  if(op==='CREATE'){
@@ -212,19 +214,45 @@ function applyCommand(s,row){
  a.x=b.x+z*Math.sin(r);a.z=b.z+z*Math.cos(r);a.place=''
  check(Math.abs(a.x)<=12&&Math.abs(a.z)<=12,'位置超出舞台')
 }
+function applyCompatible(s,row){
+ if(!Array.isArray(row))return applyCommand(s,row)
+ const [op,id,x]=row
+ let normalized=row
+ if(op==='MOVE'&&row.length===4&&id!=='P001'&&['左侧','右侧','身前','面前','身后','对面'].includes(x)){
+   normalized=['MOVE',id,'P001',x,row[3]]
+   s.notes.add('省略目标按玩家处理')
+ }
+ if(op==='MOVE'&&normalized.length===5&&typeof normalized[4]==='string'){
+   const distance=normalized[4].trim()
+   if(/^(?:\d+(?:\.\d+)?|\.\d+)(?:米|m)?$/i.test(distance)){
+     normalized=[...normalized.slice(0,4),Number(distance.replace(/[米m]$/i,''))]
+   }
+ }
+ // Only the reserved player may enter implicitly. Never invent an NPC.
+ const needsPlayer=(id==='P001'&&['POSE','MOVE','LOOK','HOLD','CONTACT'].includes(op))||
+   (normalized[2]==='P001'&&['MOVE','LOOK','CONTACT'].includes(op))
+ if(needsPlayer&&!byId(s,'P001')){
+   applyCommand(s,['ENTER','P001'])
+   const player=byId(s,'P001')
+   if(!s.people.some(p=>p!==player&&Math.hypot(p.x,p.z)<.45))Object.assign(player,{x:0,z:0})
+   s.notes.add('已补玩家进场')
+ }
+ return applyCommand(s,normalized)
+}
 function readCommands(s,text){
  const parts=[...text.matchAll(/<SpatialDirector>([\s\S]*?)<\/SpatialDirector>/gi)]
  s.raw=parts.at(-1)?.[1]?.trim().slice(0,8192)||''
  if(!parts.length){s.status=/<SpatialDirector>/i.test(text)?'指令未闭合，保留原状态':'未收到指令，保留原状态';return}
  try{
-   check(parts.length===1&&text.slice(parts[0].index+parts[0][0].length).trim()===''&&!/<SpatialDirector>/i.test(s.raw),'只接受末尾一个完整指令块')
+   const tail=text.slice(parts[0].index+parts[0][0].length).trim()
+   check(parts.length===1&&/^(?:<StatusPlaceHolderImpl\s*\/>\s*)*$/i.test(tail)&&!/<SpatialDirector>/i.test(s.raw),'只接受末尾一个完整指令块，允许后接状态栏占位符')
    check(parts[0][1].length<=8192,'指令过长')
    let rows
    try{rows=JSON.parse(s.raw)}catch{throw new Error('JSON 格式错误')}
    check(Array.isArray(rows)&&rows.length<=64,'每轮最多 64 条指令')
-   const next={people:s.people.map(p=>({...p})),items:new Set(s.items),book:new Map(s.book),ignored:new Set(s.ignored),names:s.names,room:s.room,skipped:0}
+   const next={people:s.people.map(p=>({...p})),items:new Set(s.items),book:new Map(s.book),ignored:new Set(s.ignored),names:s.names,room:s.room,skipped:0,notes:new Set()}
    for(const [i,row] of rows.entries()){
-     try{applyCommand(next,row)}catch(e){throw new Error('第 '+(i+1)+' 条 · '+e.message)}
+     try{applyCompatible(next,row)}catch(e){throw new Error('第 '+(i+1)+' 条 · '+e.message)}
    }
    for(const p of next.people){
      const b=byId(next,p.contact?.target)
@@ -232,7 +260,7 @@ function readCommands(s,text){
    }
    Object.assign(s,next)
    for(const name of s.book.values())s.roster.add(name)
-   s.status='已处理 '+rows.length+' 条'+(s.skipped?'，跳过锁定项 '+s.skipped+' 条':'')
+   s.status='已处理 '+rows.length+' 条'+(s.skipped?'，跳过 '+s.skipped+' 条':'')+([...s.notes].map(t=>' · '+t).join(''))
  }catch(e){s.status='整轮未应用 · '+e.message}
 }
 export function instructions(s){
@@ -244,7 +272,7 @@ export function instructions(s){
  return [describe(s),'【空间导演】'+(s.room?'场景 '+s.room+'。':'')+'P001 是玩家。登记表 '+list+(s.ignored.size?'。禁用 ID '+[...s.ignored].join(','):''),
  '先正常写剧情。最后另起一行输出且只输出一个 <SpatialDirector>JSON数组</SpatialDirector>，不用代码围栏。只记录已经发生的变化，含玩家本轮已完成的动作。首次请按正文补齐当前在场者。无变化输出 <SpatialDirector>[]</SpatialDirector>。',
  '每条为数组。新人物 ["CREATE","P002","姓名"] 自动入场，用未占用的 P 加三位数字，勿重复登记。已登记者用原 ID，离场后先 ["ENTER","P001"] 才可操作。禁止改变锁定人物。',
- '语法（ID和目标均为登记表中的字符串） ["EXIT",ID]、["POSE",ID,"站立/坐姿/蹲下/单膝跪/躺卧/俯身"]、["MOVE",ID,"门口/沙发/单人椅/床/落地窗"]、["MOVE",ID,目标,"左侧/右侧/身前/身后",米数]、["LOOK",ID,目标]、["HOLD",ID,"物品"]、["RELEASE",ID]、["CONTACT",ID,目标,"动作或解除"]、["SCENE","地点"]。斜线选一。首次建场或换场先 SCENE 清场再入场，可带家具，如 ["SCENE","客厅",["茶几","沙发"]]。已在场者不要重复登记。先靠近再接触。'].filter(Boolean).join('\n')
+ '语法（ID和目标均为登记表中的字符串） ["EXIT",ID]、["POSE",ID,"站立/坐姿/蹲下/单膝跪/躺卧/俯身"]、["MOVE",ID,"门口/沙发/单人椅/床/落地窗/课桌/黑板/窗台"]、["MOVE",ID,目标,"左侧/右侧/身前/身后",米数]、["LOOK",ID,目标]、["HOLD",ID,"物品"]、["RELEASE",ID]、["CONTACT",ID,目标,"动作或解除"]、["SCENE","地点"]。斜线选一。首次建场或换场先 SCENE 清场再入场，可带家具，如 ["SCENE","客厅",["茶几","沙发"]]。已在场者不要重复登记。相对移动写全目标 ID 和数字米数，如 ["MOVE","P002","P001","身前",1]。先靠近再接触。'].filter(Boolean).join('\n')
 }
 // Hash the active branch incrementally, including alternate replies.
 export function replay(chat,user='玩家',other='角色',edits={},strict=false,ai=false){
@@ -311,7 +339,7 @@ export function describe(s){
  for(const [i,a] of s.people.entries())for(const b of s.people.slice(i+1)){
    const dx=b.x-a.x,dz=b.z-a.z,d=Math.hypot(dx,dz)
    const view=(p,sign)=>sign*(Math.sin(p.yaw*Math.PI/180)*dx+Math.cos(p.yaw*Math.PI/180)*dz)
-   const table=['茶几','桌子'].find(k=>s.items.has(k)&&blocks(a,b,k))
+   const table=['茶几','桌子','课桌'].find(k=>s.items.has(k)&&blocks(a,b,k))
    const facing=[]
    if(d<.12)facing.push('站位可能重叠，待确认')
    else if(view(a,1)>d*.7&&view(b,-1)>d*.7){
