@@ -8,7 +8,24 @@ export const clamp=(n,a,b)=>Math.max(a,Math.min(b,n))
 const anchors={沙发:[0,-1.4,0],单人椅:[0,1.4,180],椅子:[0,1.4,180],落地窗:[0,-2.45,0],床:[2.3,0,-90],门口:[-3,1,90]}
 const fixedPlace=p=>Object.hasOwn(anchors,p)||['沙发前','单人椅前','椅子前'].includes(p)
 const actions=/^(?:正|也|仍|又|慢慢|轻轻|刚刚|从|在|把|将|向|朝|站|走|坐|躺|蹲|跪|靠|抱|转|抬|低|看|俯|伸|接|放|退|移|递|来|离开|面向|背对|双手|推开|起身)/
-const subject=/^([\u3400-\u9fff]{2,4}?|[a-zA-Z]{2,18})(?=正?站|坐在|坐下|躺在|蹲在|跪在|单膝跪|举起|伸出|抬起|转身|拿起|走到|走向|靠在|从|面向|抱着|起身|接过|推开|俯身|来到|离开|低头|转身|把|将)/
+// Only infer names attached to an observable action. Never split ordinary words at 将/把/从.
+const actionStart=/^(?:正在|正|又|也|仍然|已经|缓缓|慢慢|轻轻|突然|悄悄)?(?:站在|站起|站立|坐在|坐下|坐到|躺在|蹲在|蹲下|跪在|单膝跪|举起|伸出|抬起|拿起|走到|走向|靠在|面向|抱着|起身|接过|推开|俯身|来到|离开|低头|抬头|转身|背对|看向|从.{1,12}(?:走出|走到|起身|站起))/
+const nonPerson=/(?:app|系统|旁白|助手|模拟器|世界书|剧本|游戏|群聊|场景|故事|通知|界面|设定|提示|narrator|system)$/i
+const invalidStart=/^(?:我|你|他|她|它|这|那|而|有|一|哪|特意|手里|手中|双手|左手|右手|身后|身旁|面前|此时|此刻|随后|然后|接着|终于|文件|身体|缓缓|轻轻|慢慢|突然|悄悄|两人|对方|众人|少女|少年|女孩|男孩|女人|男人|自己|原本|只见|下意识|声音|房间|门口|窗外|阳光|月光|空气|沙发|桌子|茶几|不禁|短跑|再次|顺势|依旧|已经|仍然|仿佛|似乎|默默|静静|小心|立刻|直接|不由|低声|说完|说着|连忙|赶紧|转而|随即|突然间)/
+export function plausible(n){
+ return safe(n)&&!nonPerson.test(n)&&!actions.test(n)&&!invalidStart.test(n)&&
+   !/[的地得着了里上下来把将正也又还在从向]$/.test(n)&&
+   (/^[\u3400-\u9fff]{2,3}$/.test(n)||/^(欧阳|司马|诸葛|上官|慕容|南宫|东方|西门|公孙|夏侯)[\u3400-\u9fff]{2}$/.test(n)||/^[A-Z][a-z]{1,17}$/.test(n))
+}
+function inferName(line){
+ if(actionStart.test(line)||/^(?:仰头|扭头|回头|侧身|垂眸|抬眼|微笑|笑着|点头|摇头|皱眉|单膝|俯下身)/.test(line))return
+ for(let i=2;i<=Math.min(18,line.length-2);i++){
+   if(actionStart.test(line.slice(i))&&plausible(line.slice(0,i)))return line.slice(0,i)
+ }
+}
+function resolveName(s,name){
+ return s.names.has(name)?s.names.get(name):name
+}
 export function actor(name,i){
  return {name,x:[-1,1,0,-2,2][i%5],z:Math.floor(i/5)*1.2+.8,yaw:0,pose:'站立',head:0,left:0,right:0,hands:'',held:'',place:'',source:'推测'}
 }
@@ -19,32 +36,33 @@ function locate(a,place,x,z,yaw){
  Object.assign(a,{place,x,z,yaw,source:'文本定位'})
 }
 function parse(s,m,user,other){
- const author=safe(m.name)?m.name:(m.is_user?user:other)
+ const author=m.is_user?user:(safe(m.name)?m.name:other)
+ const speaker=n=>safe(n)&&!nonPerson.test(n)&&n!=='角色'
  const get=name=>{
+   name=resolveName(s,name)
    if(!safe(name))return
    let a=s.people.find(p=>p.name===name)
    if(!a && s.people.length<16){a=actor(name,s.people.length); s.people.push(a)}
    return a
  }
  let a,previous
- const count=s.people.length
  const body=String(m.mes||'').slice(-6000).replace(/<think>[\s\S]*?<\/think>|<[^>]*>|[*_]/gi,'')
  for(let line of body.split(/[，。！？；、\n,!?;]/)){
    line=line.trim().replace(/^[“「\s]+/,'')
    if(!line || /^(?:如果|假如|要是|想象|假设)/.test(line))continue
-   const names=[user,other,author,...s.people.map(p=>p.name)].filter(safe).sort((a,b)=>b.length-a.length)
+   const names=[user,...[other,author].filter(speaker),...s.names.keys(),...s.people.map(p=>p.name)].filter(safe).sort((a,b)=>b.length-a.length)
    let name=names.find(n=>line.startsWith(n))
    if(!name && /^我(?!们)/.test(line))name=user
-   if(!name && /^你(?!们)/.test(line))name=m.is_user?other:user
-   if(!name && /^[他她](?!们)/.test(line))name=a?.name||s.people.filter(p=>p.name!==user).at(-1)?.name||other
-   const guess=line.match(subject)?.[1]
-   if(!name && guess && !actions.test(line) && !/^(双手|左手|右手|随后|然后|接着|终于|玩家|文件|身体|缓缓|轻轻|一边|突然|两人)/.test(guess))name=guess
+   if(!name && /^你(?!们)/.test(line))name=m.is_user?(speaker(other)?other:null):user
+   if(!name && /^[他她](?!们)/.test(line))name=a?.name||s.people.filter(p=>p.name!==user).at(-1)?.name||(speaker(other)?other:null)
+   if(!name && !s.strict)name=inferName(line)
+   if(name && resolveName(s,name)===''){a=null;continue}
    if(name){
      if(a && name!==a.name)previous=a
      a=get(name)
      line=line.slice(line.startsWith(name)?name.length:1)
    }
-   if(!a && (actions.test(line)||line.includes('手中')))a=get(author)
+   if(!a && speaker(author) && actionStart.test(line))a=get(author)
    if(!a || /^(?:没有|并未|不曾|准备|打算|想要|试图|如果|还没)/.test(line))continue
    if(/离开(?:了)?(?:房间|客厅|现场)|走出(?:了)?房间/.test(line)){
      s.people=s.people.filter(p=>p!==a); a=null;continue
@@ -73,7 +91,7 @@ function parse(s,m,user,other){
        if(a.pose==='站立' && key==='沙发')locate(a,'沙发前',0,-.76,0)
      }
    }
-   let target=s.people.find(b=>b!==a && line.includes(b.name))
+   let target=s.people.find(b=>b!==a && (line.includes(b.name)||[...s.names].some(([alias,n])=>n===b.name&&line.includes(alias))))
    if(!target && /我(?:的)?(?:身|面|左|右|旁)/.test(line))target=get(user)
    if(!target && /[他她](?:的)?(?:身|面|左|右|旁)/.test(line))target=previous||s.people.find(b=>b!==a&&b.name!==user)
    if(target && target!==a){
@@ -103,11 +121,11 @@ function parse(s,m,user,other){
    }
    if(/放下双手|垂下双手/.test(line))a.left=a.right=0
  }
- if(!a && count===s.people.length && body.trim() && safe(m.name) && !/离开|走出/.test(body))get(m.name)
 }
 // Hash the active branch incrementally, including alternate replies.
-export function replay(chat,user='玩家',other='角色',edits={}){
- const s={people:[],items:new Set(),key:''}
+export function replay(chat,user='玩家',other='角色',edits={},strict=false){
+ const names=new Map(Object.entries(edits?.names||{}).filter(([a,b])=>safe(a)&&(safe(b)||b==='')))
+ const s={people:[],items:new Set(),key:'',names,strict}
  let h=2166136261
  for(const m of chat){
    if(m.is_system)continue
@@ -116,7 +134,17 @@ export function replay(chat,user='玩家',other='角色',edits={}){
    s.key='s'+(h>>>0).toString(36)
    parse(s,m,safe(user)?user:'玩家',safe(other)?other:'角色')
    const saved=edits?.[s.key]
-   if(Array.isArray(saved))s.people=saved.filter(p=>safe(p?.name)&&poses.includes(p.pose)&&[p.x,p.z,p.yaw,p.left,p.right,p.head].every(Number.isFinite)).slice(0,16).map(p=>({...p}))
+   if(Array.isArray(saved)){
+     const current=new Set(s.people.map(p=>p.name))
+     const restored=new Map()
+     for(const p of saved){
+       const name=resolveName(s,p?.name)
+       if(!safe(name)||!poses.includes(p.pose)||![p.x,p.z,p.yaw,p.left,p.right,p.head].every(Number.isFinite))continue
+       if(!current.has(name)&&p.source!=='手动'&&!names.has(p.name))continue
+       restored.set(name,{...p,name})
+     }
+     s.people=[...restored.values()].slice(0,16)
+   }
  }
  return s
 }

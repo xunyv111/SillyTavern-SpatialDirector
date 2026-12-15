@@ -1,3 +1,4 @@
+import {floating} from './floating.js'
 import {describe,replay,poses,actor,safe} from './scene.js'
 import {stage,colors} from './stage.js'
 
@@ -12,39 +13,60 @@ export function onActivate(){
    console.warn('[Spatial Director] 缺少生成事件或注入能力');return
  }
  const ctrl=new AbortController(),signal=ctrl.signal
- const button=document.createElement('button'),root=document.createElement('dialog')
- button.id=id+'-open';button.textContent='◎  空间导演';button.type='button'
- root.id=id
- root.innerHTML=`<header><strong>空间导演</strong><small>SPATIAL DIRECTOR</small><button data-close>关闭 ×</button></header>
+ const prefs={active:true,ball:true,inject:true,strict:false,...host.extensionSettings?.[id]}
+ function persist(){
+   const c=context()
+   if(!c?.extensionSettings)return
+   c.extensionSettings[id]={...c.extensionSettings[id],...prefs}
+   c.saveSettingsDebounced?.()
+ }
+ const settings=document.createElement('div'),root=document.createElement('div')
+ settings.id=id+'-settings'
+ settings.innerHTML=`<label><input type="checkbox" data-power> 启用空间导演</label>
+ <label><input type="checkbox" data-ball> 显示悬浮球</label>
+ <label title="仅匹配玩家、角色、发言人和手动添加或校正的人名"><input type="checkbox" data-strict> 仅识别已知人物</label>
+ <button id="spatial-director-open" type="button">打开空间导演</button>`
+ root.id=id;root.hidden=true;root.setAttribute('role','dialog');root.setAttribute('aria-label','空间导演')
+ root.innerHTML=`<header><strong>空间导演</strong><small>SPATIAL DIRECTOR</small><div class="sd-controls"><button data-minus title="缩小窗口">−</button><button data-fit title="窗口复位">复位</button><button data-plus title="放大窗口">＋</button><button data-min title="收起为悬浮球">收起</button><button data-close title="隐藏窗口和悬浮球，可在扩展设置重新打开">关闭</button></div></header>
  <main><section><canvas></canvas><nav><button data-home>视角复位</button><button data-top>俯视</button></nav>
  <div class="sd-hint">拖空白旋转 · 拖人物移动 · 滚轮缩放</div></section>
  <aside><b>场内人物</b><div data-list></div>
- <form><input maxlength="24" placeholder="补充人物姓名" required><button>添加</button></form>
+ <form><input maxlength="24" placeholder="输入姓名" required><button>添加</button><button type="button" data-rename>改名</button></form>
  <div data-fields><p data-source></p>
  <label>姿态<select>${poses.map(p=>'<option>'+p+'</option>').join('')}</select></label>
  ${[['yaw','朝向',-180,180],['head','低头',-60,60],['left','左臂',0,170],['right','右臂',0,170]].map(([k,n,min,max])=>'<label>'+n+'<input type="range" data-axis="'+k+'" min="'+min+'" max="'+max+'"><output></output></label>').join('')}
- <button data-release>放下物品</button> <button data-remove>移出场景</button></div>
+ <button data-release>放下物品</button> <button data-remove>移出</button> <button data-ignore>忽略此名</button></div>
+ <details><summary>本聊天的姓名修正</summary><div data-names></div></details>
  <p data-note></p><button data-reset>撤销本条手动调整</button></aside></main>
  <footer><b>下一轮空间提示</b><label><input type="checkbox" checked> 启用注入</label><pre></pre></footer>`
  const mount=document.getElementById('extensions_settings')||document.body
- mount.append(button);document.body.append(root)
+ mount.append(settings);document.body.append(root)
  const $=q=>root.querySelector(q)
- let scene,index=0,enabled=true,scope
+ let scene,index=0,scope
  const inject=text=>context()?.setExtensionPrompt(id,text,1,1,false,0)
  const renderer=stage($('canvas'),()=>({scene,index}),i=>{index=i;render()},change,signal)
  function refresh(type){
+   if(!prefs.active){scene=null;inject('');return}
    const c=context(),all=c?.chat||[]
    const chat=type==='swipe'?all.filter(m=>!m.is_system).slice(0,-1):all
    const old=scene?.people[index]?.name
    scope=JSON.stringify([c?.groupId,c?.characterId,c?.chatId])
-   scene=replay(chat,c?.name1,c?.name2,c?.chatMetadata?.[id])
+   scene=replay(chat,c?.name1,c?.name2,c?.chatMetadata?.[id],prefs.strict)
    index=Math.max(0,scene.people.findIndex(a=>a.name===old))
    render()
  }
  function render(){
    const text=describe(scene)
-   inject(enabled?text:'')
-   if(!root.open)return
+   inject(prefs.active&&prefs.inject?text:'')
+   if(root.hidden)return
+   $('[data-names]').replaceChildren(...[...scene.names].map(([orig,value])=>{
+     const b=document.createElement('button')
+     b.textContent=orig+' → '+(value||'已忽略')+' · 撤销'
+     b.onclick=()=>correct(orig,null)
+     return b
+   }))
+   if(!scene.names.size)$('[data-names]').textContent='暂无修正'
+   $('[data-rename]').disabled=!scene.people[index]
    $('pre').textContent=text||'尚未识别出人物。可在有消息的聊天中手动添加。'
    const a=scene.people[index]
    $('[data-list]').replaceChildren(...scene.people.map((p,i)=>{
@@ -75,8 +97,34 @@ export function onActivate(){
    const p=scene.people[index];if(!p)return
    Object.assign(p,data,{source:'手动'});save()
  }
- button.onclick=()=>{root.showModal();refresh()}
- $('[data-close]').onclick=()=>root.close()
+ function correct(orig,value){
+   const c=context()
+   if(!orig||!scene?.key||!c.chatMetadata||!c.saveMetadataDebounced||scope!==JSON.stringify([c.groupId,c.characterId,c.chatId]))return
+   const changes=c.chatMetadata[id]??={}
+   const map=new Map(scene.names)
+   if(value===null)map.delete(orig)
+   else{
+     if(value&&(!safe(value)||map.has(value)||scene.people.some(a=>a.name===value))){
+       $('[data-note]').textContent='请在姓名框填写未使用的新姓名。';return
+     }
+     const sources=[...map].filter(([,n])=>n===orig).map(([n])=>n)
+     for(const key of sources.length?sources:[orig])map.set(key,value)
+   }
+   changes.names=Object.fromEntries(map);c.saveMetadataDebounced()
+   $('form input').value='';refresh()
+   if(value){index=Math.max(0,scene.people.findIndex(p=>p.name===value));render()}
+ }
+ $('[data-rename]').onclick=()=>{
+   const value=$('form input').value.trim()
+   if(!value){$('form input').focus();$('[data-note]').textContent='先在姓名框输入新名字，再点改名。';return}
+   correct(scene.people[index]?.name,value)
+ }
+ $('[data-ignore]').onclick=()=>correct(scene.people[index]?.name,'')
+ const strict=settings.querySelector('[data-strict]')
+ strict.checked=prefs.strict
+ strict.onchange=()=>{prefs.strict=strict.checked;persist();refresh()}
+ $('input[type=checkbox]').checked=prefs.inject
+ floating(root,settings,prefs,persist,signal,refresh)
  $('[data-home]').onclick=()=>renderer.view(false)
  $('[data-top]').onclick=()=>renderer.view(true)
  $('select').onchange=e=>change({pose:e.target.value})
@@ -84,11 +132,11 @@ export function onActivate(){
  $('[data-release]').onclick=()=>change({held:''})
  $('[data-remove]').onclick=()=>{scene.people.splice(index,1);index=0;save()}
  $('[data-reset]').onclick=()=>save(true)
- $('input[type=checkbox]').onchange=e=>{enabled=e.target.checked;render()}
+ $('input[type=checkbox]').onchange=e=>{prefs.inject=e.target.checked;persist();render()}
  $('form').onsubmit=e=>{
    e.preventDefault()
    const input=$('form input'),name=input.value.trim()
-   if(!safe(name)||scene.people.length>=16||scene.people.some(a=>a.name===name)){
+   if(!safe(name)||scene.names.has(name)||scene.people.length>=16||scene.people.some(a=>a.name===name)){
      $('[data-note]').textContent='请输入不重复的姓名，最多 16 人。';return
    }
    index=scene.people.length;scene.people.push({...actor(name,index),source:'手动'});input.value='';save()
@@ -98,7 +146,7 @@ export function onActivate(){
  for(const [event,fn] of subs)host.eventSource.on(event,fn)
  stop=()=>{
    for(const [event,fn] of subs)host.eventSource.removeListener(event,fn)
-   ctrl.abort();root.remove();button.remove();inject('')
+   ctrl.abort();root.remove();settings.remove();inject('')
  }
  refresh()
 }
