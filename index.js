@@ -84,7 +84,7 @@ export function onActivate(){
    const missing=scene.replyKey&&(!scene.valid||scene.errors?.length>0)
    const hint=!prefs.inject?'注入已关闭':messages[result]
    const status=tracking?'等待回复':scene.status
-   $('[data-trace]').textContent=hint+' · '+status
+   $('[data-trace]').textContent=result==='unknown'&&prefs.inject&&scene.valid&&!tracking?status:hint+' · '+status
    $('[data-raw]').title='仅显示最后一条 AI 回复的指令'
    panel.classList.toggle('sd-problem',!!missing&&!tracking)
    const btn=$('[data-repair]')

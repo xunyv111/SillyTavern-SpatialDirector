@@ -1,12 +1,12 @@
 export const poses=['站立','坐姿','蹲下','单膝跪','躺卧','俯身']
 export const props={
- 课桌:[1.55,0,1.15,.76,.62],黑板:[0,-3,3.4,1.18,.08],窗台:[-2.9,0,.32,.92,2.4],
+ 讲台:[0,-2.18,1.35,1,.56],挂钟:[2.12,-3,.42,.42,.08],课桌:[1.55,0,1.15,.76,.62],黑板:[0,-3,3.4,1.18,.08],窗台:[-2.9,0,.32,.92,2.4],
  沙发:[0,-1.4,2.3,.4,.85],单人椅:[0,1.4,.78,.4,.76],
  茶几:[0,0,1.6,.42,.8],桌子:[0,0,1.8,.74,.9],落地窗:[0,-3,4,2.4,.06],床:[2.3,0,1.55,.48,2.2]
 }
 export const safe=s=>typeof s==='string' && /^[\p{L}\d_· -]{1,24}$/u.test(s) && !!s.trim()
 export const clamp=(n,a,b)=>Math.max(a,Math.min(b,n))
-const anchors={课桌:[1.55,.66,180],黑板:[0,-2.38,0],窗台:[-2.4,0,90],沙发:[0,-1.4,0],单人椅:[0,1.4,180],椅子:[0,1.4,180],落地窗:[0,-2.45,0],床:[2.3,0,-90],门口:[-3,1,90]}
+const anchors={讲台:[0,-2.73,0],课桌:[1.55,.66,180],黑板:[0,-2.38,0],窗台:[-2.4,0,90],沙发:[0,-1.4,0],单人椅:[0,1.4,180],椅子:[0,1.4,180],落地窗:[0,-2.45,0],床:[2.3,0,-90],门口:[-3,1,90]}
 const fixedPlace=p=>Object.hasOwn(anchors,p)||['沙发前','单人椅前','椅子前'].includes(p)
 const actions=/^(?:正|也|仍|又|慢慢|轻轻|刚刚|从|在|把|将|向|朝|站|走|坐|躺|蹲|跪|靠|抱|转|抬|低|看|俯|伸|接|放|退|移|递|来|离开|面向|背对|双手|推开|起身)/
 // Only infer names attached to an observable action. Never split ordinary words at 将/把/从.
@@ -151,16 +151,99 @@ function giveIds(s){
  }
 }
 function check(ok,reason){if(!ok)throw new Error(reason)}
+const seatRows=['前排','中排','后排'], seatCols=['左侧','中间','右侧']
+const seatKind=k=>k==='椅子'?'单人椅':k
+function assignSeat(s,a,kind,row,col){
+ const k=seatKind(kind),desk=k==='课桌'
+ const [,,yaw]=anchors[k]
+ const [dx,dz]=desk?[2,1.85]:[1.25,1.45]
+ const x0=0,z0=desk?1.05:1.4
+ let x=x0,z=z0
+ if(row!==undefined){
+   if(seatRows.includes(row)&&seatCols.includes(col)){
+     x=(seatCols.indexOf(col)-1)*dx;z+=(seatRows.indexOf(row)-1)*dz
+   }else{
+     const b=byId(s,row)
+     check(b&&b!==a&&b.place==='课桌'&&['隔过道左侧','隔过道右侧'].includes(col),'隔过道定位需要已就座的其他人物')
+     x=b.x+(col==='隔过道左侧'?-dx:dx);z=b.z
+   }
+ }
+ const free=(u,v)=>!s.people.some(p=>p!==a&&['课桌','椅子','单人椅'].includes(p.place)&&Math.abs(p.x-u)<1.2&&Math.abs(p.z-v)<1.35)
+ if(!free(x,z)){
+   const spots=[]
+   for(let r=-1;r<=7;r++)for(let c=-3;c<=3;c++){
+     const u=x0+c*dx,v=z0+r*dz
+     if(free(u,v))spots.push({u,v,cost:Math.abs(x-u)+1.4*Math.abs(z-v)})
+   }
+   check(spots.length,'没有空座位')
+   const best=spots.sort((a,b)=>a.cost-b.cost)[0]
+   x=best.u;z=best.v
+   if(row!==undefined)s.notes.add('座位冲突，已改用邻座')
+ }
+ locate(a,kind,x,z,yaw)
+ a.source='AI 指令'
+ s.items.add(k)
+}
+function seatLayout(s){
+ const people=s.people.filter(a=>['课桌','椅子','单人椅'].includes(a.place)).map(p=>({...p}))
+ for(const k of ['课桌','单人椅']){
+   const count=s.seatCounts?.[k]||0
+   for(let i=people.filter(p=>seatKind(p.place)===k).length;i<count;i++){
+     const seat={id:'空'+i}
+     assignSeat({people,items:new Set()},seat,k)
+     people.push(seat)
+   }
+ }
+ return people
+}
+export function furniture(s){
+ const out=[]
+ for(const k of s.items){
+   const seats=['课桌','单人椅'].includes(k)?(s.seats??s.people).filter(a=>seatKind(a.place)===k):[]
+   if(!seats.length)out.push([k,props[k],k])
+   for(const p of seats)out.push([k,[p.x,p.z-(k==='课桌'?.66:0),...props[k].slice(2)],k+'-'+p.id])
+ }
+ return out
+}
+// Resolve only automatic positions. A manual drag is authoritative.
+function settle(s){
+ const boxes=furniture(s).filter(([k])=>['课桌','讲台','桌子','茶几','单人椅'].includes(k))
+ const fixed=s.people.filter(a=>a.source==='手动'||a.locked||['课桌','单人椅','椅子'].includes(a.place))
+ const movers=s.people.filter(a=>!fixed.includes(a))
+ if(s.people.some(a=>a.place==='课桌'))s.status+=' · 课桌座位为估算'
+ let moved=false
+ for(const a of movers){
+   const b=byId(s,a.relativeTo)
+   const free=(x,z)=>!boxes.some(([, [u,v,w,,d]])=>Math.abs(x-u)<w/2+.21&&Math.abs(z-v)<d/2+.21)
+     &&!fixed.some(p=>Math.hypot(x-p.x,z-p.z)<(p.contact?.target===a.id||a.contact?.target===p.id ? .12 : .44))
+   if(!free(a.x,a.z)){
+     const angle=b?Math.atan2(a.x-b.x,a.z-b.z):0
+     let best
+     for(let i=1;i<=32&&(!best||i<best.cost);i++)for(let j=0;j<24;j++){
+       const theta=angle+j*Math.PI/12,x=a.x+i*.1*Math.sin(theta),z=a.z+i*.1*Math.cos(theta)
+       const cost=i+(b?15*(1-Math.cos(theta-angle)):0)
+       if((!best||cost<best.cost)&&free(x,z))best={x,z,cost}
+     }
+     if(best){
+       a.x=best.x;a.z=best.z;moved=true
+     }else s.status+=' · '+a.id+' 位置冲突，需手动调整'
+   }
+   fixed.push(a)
+ }
+ if(moved)s.status+=' · 已避开家具或重叠人物'
+ for(const a of s.people)if(a.lookAt&&!a.locked&&a.source!=='手动')face(a,byId(s,a.lookAt))
+}
 function applyCommand(s,row){
  check(Array.isArray(row)&&row.length>=2&&row.length<=5,'指令必须是数组')
  const [op,id,x,y,z]=row
  const count=n=>check(row.length===n,'参数数量不符')
  if(op==='SCENE'){
    check((row.length===2||row.length===3)&&safe(id),'场景名不合法')
-   const items=row.length===2?[]:x
+   const items=row.length===2?(/教室/.test(id)?['黑板','讲台','课桌']:[]):x
    check(Array.isArray(items)&&items.length<=32&&items.every(safe),'家具列表无效')
-   for(const k of items)if(!Object.hasOwn(props,k))s.notes.add('未绘制家具：'+k)
-   s.room=id;s.people=s.people.filter(a=>a.locked);s.items=new Set(items.filter(k=>Object.hasOwn(props,k)))
+   for(const k of items)if(!Object.hasOwn(props,seatKind(k)))s.notes.add('未绘制家具：'+k)
+   s.seatCounts={课桌:items.filter(k=>k==='课桌').length,单人椅:items.filter(k=>seatKind(k)==='单人椅').length}
+   s.room=id;s.people=s.people.filter(a=>a.locked);s.items=new Set(items.map(seatKind).filter(k=>Object.hasOwn(props,k)))
    return
  }
  if(op==='CREATE'){
@@ -188,7 +271,14 @@ function applyCommand(s,row){
  a.source='AI 指令'
  if(op==='EXIT'){count(2);s.people=s.people.filter(b=>b!==a);return}
  if(op==='POSE'){count(3);check(poses.includes(x),'不支持的姿态');a.pose=x;return}
+ if(op==='SEAT'){
+   count(4);check(typeof x==='string'&&typeof y==='string','座位参数无效')
+   assignSeat(s,a,'课桌',x,y);a.pose='坐姿';delete a.relativeTo;delete a.lookAt
+   return
+ }
  if(op==='MOVE'&&row.length===3){
+   delete a.relativeTo;delete a.lookAt
+   if(['课桌','单人椅','椅子'].includes(x))return assignSeat(s,a,x)
    check(typeof x==='string'&&Object.hasOwn(anchors,x),'未知位置')
    locate(a,x,...anchors[x]);a.source='AI 指令'
    if(Object.hasOwn(props,x))s.items.add(x)
@@ -200,7 +290,7 @@ function applyCommand(s,row){
  check(['LOOK','MOVE','CONTACT'].includes(op),'未知操作')
  const b=byId(s,x)
  check(b&&b!==a,'目标不在场或指向自己')
- if(op==='LOOK'){count(3);face(a,b);return}
+ if(op==='LOOK'){count(3);a.lookAt=b.id;face(a,b);return}
  if(op==='CONTACT'){
    count(4);check(safe(y),'接触描述无效')
    if(y==='解除'){delete a.contact;return}
@@ -211,6 +301,7 @@ function applyCommand(s,row){
  const dirs={左侧:90,右侧:-90,身前:0,面前:0,身后:180,对面:0}
  check(typeof y==='string'&&Object.hasOwn(dirs,y)&&Number.isFinite(z)&&z>=.1&&z<=10,'相对方向或距离无效')
  const r=(b.yaw+dirs[y])*Math.PI/180
+ a.relativeTo=b.id;delete a.lookAt
  a.x=b.x+z*Math.sin(r);a.z=b.z+z*Math.cos(r);a.place=''
  check(Math.abs(a.x)<=12&&Math.abs(a.z)<=12,'位置超出舞台')
 }
@@ -322,6 +413,7 @@ export function instructions(s,repair=false){
  repair?'只提取本条回复结束时的完整场景，禁止续写剧情、输出分析或生成其他标签。只返回一个 <SpatialDirector>JSON数组</SpatialDirector>。':'正常完成正文。每轮必须另起一行追加唯一的 <SpatialDirector>JSON数组</SpatialDirector>，勿使用代码围栏。每轮重建本条回复结束时的完整场景。不要记录中间过程或已离场人物。即使无变化也要重述全部在场人物。',
  '每条为数组。新人物 ["CREATE","P002","姓名"] 自动入场，用未占用的 P 加三位数字，勿重复登记。已登记者用原 ID，离场后先 ["ENTER","P001"] 才可操作。禁止改变锁定人物。',
  '语法（ID和目标均为登记表中的字符串） ["EXIT",ID]、["POSE",ID,"站立/坐姿/蹲下/单膝跪/躺卧/俯身"]、["MOVE",ID,"门口/沙发/单人椅/床/落地窗/课桌/黑板/窗台"]、["MOVE",ID,目标,"左侧/右侧/身前/身后",米数]、["LOOK",ID,目标]、["HOLD",ID,"物品"]、["RELEASE",ID]、["CONTACT",ID,目标,"动作或解除"]、["SCENE","地点"]。斜线选一。每轮先 SCENE 写最终地点，再为每个仍在场的旧 ID 写 ENTER，补齐姿态、位置、朝向和持物，可带家具，如 ["SCENE","客厅",["茶几","沙发"]]。已在场者不要重复登记。相对移动写全目标 ID 和数字米数，如 ["MOVE","P002","P001","身前",1]。先靠近再接触。',
+ '教室优先用 ["SEAT",ID,"前排/中排/后排","左侧/中间/右侧"] 表示坐在自己的课桌，左右按面向黑板的教室平面图。隔过道用 ["SEAT",ID,已就座目标ID,"隔过道左侧/隔过道右侧"]。先排座再定位站立者，保留正文的排、列、过道和视线。未知座位用 MOVE 到课桌，自动分桌。',
  '格式示范（勿照抄人物或地点）：<SpatialDirector>[["SCENE","走廊"],["ENTER","P001"],["POSE","P001","站立"],["MOVE","P001","门口"]]</SpatialDirector>',
  !repair&&'只在原规则要求时保留以下其他区块。顺序为正文 → MVU 的 update（含 json_patch）→ 狐神的 fox_selc、fox_tip → 空间指令 → StatusPlaceHolderImpl 占位符。空间指令独立成行，不能嵌入其他区块。不要自行生成额外的 MVU、狐神或占位符标签。',
  '只有最终场景无人时才输出 <SpatialDirector>[]</SpatialDirector>。'+ruleEnd].filter(Boolean).join('\n')
@@ -366,9 +458,12 @@ export function replay(chat,user='玩家',other='角色',edits={},strict=false,a
        }
      }
    }else if(idx===last)parse(s,{...m,mes:cleanStory(m.mes)},safe(user)?user:'玩家',safe(other)?other:'角色')
+   if(ai&&s.valid&&!s.seats)s.seats=seatLayout(s)
    const saved=ai?edits?.framesV6?.[s.key]:edits?.[s.key]
    if(Array.isArray(saved)){
      const current=new Set(s.people.map(p=>p.name))
+     // Old snapshots stored every desk at a single anchor, even after editing only an arm.
+     const legacy=ai&&saved.some(q=>q?.place==='课桌'&&q.x===1.55&&q.z===.66)
      const restored=new Map()
      for(const p of saved){
        if(ai&&s.repaired&&!p?.locked)continue
@@ -379,7 +474,10 @@ export function replay(chat,user='玩家',other='角色',edits={},strict=false,a
        }
        if(!safe(name)||!poses.includes(p.pose)||![p.x,p.z,p.yaw,p.left,p.right,p.head].every(Number.isFinite))continue
        if(!current.has(name)&&p.source!=='手动'&&!names.has(p.name))continue
-       restored.set(name,{...p,name})
+       const fresh=s.people.find(a=>a.name===name)
+       if(legacy&&fresh&&p.source!=='手动')restored.set(name,fresh)
+       else if(legacy&&fresh?.place==='课桌'&&p.place==='课桌'&&!p.locked)restored.set(name,{...p,name,x:fresh.x,z:fresh.z})
+       else restored.set(name,{...p,name})
      }
      // A previously unconfirmed actor can enter after an old snapshot was made.
      for(const p of s.people)if(!restored.has(p.name)&&(s.repaired||!saved.some(q=>resolveName(s,q?.name)===p.name))&&!edits?.removed?.[s.key]?.includes?.(p.name))restored.set(p.name,p)
@@ -387,14 +485,14 @@ export function replay(chat,user='玩家',other='角色',edits={},strict=false,a
      if(ai)giveIds(s)
    }
  }
+ if(ai&&s.valid)settle(s)
  if(ai)for(const p of s.people){
    const b=byId(s,p.contact?.target)
    if(!b||Math.hypot(p.x-b.x,p.z-b.z)>1.5)delete p.contact
  }
  return s
 }
-function blocks(a,b,k){
- const [x,z,w,,d]=props[k]
+function blocks(a,b,[x,z,w,,d]){
  let lo=0,hi=1
  for(const [start,end,c,r] of [[a.x,b.x,x,w/2],[a.z,b.z,z,d/2]]){
    if(start===end){if(Math.abs(start-c)>r)return false;continue}
@@ -408,17 +506,24 @@ export function describe(s){
  const lines=['【空间参考 · 当前动作起点】位置和距离为估计，以明确剧情为准。']
  for(const a of s.people){
    const details=[a.source==='推测'?'推测'+a.pose:a.pose,fixedPlace(a.place)?a.place:'',a.head>15?'低头':a.head< -15?'仰头':'',safe(a.held)?(['左手','右手','双手'].includes(a.hands)?a.hands:'')+'持有'+a.held:'']
+   if(a.place==='课桌'){
+     const row=seatRows[Math.round((a.z-1.05)/1.85)+1],col=seatCols[Math.round(a.x/2)+1]
+     if(row&&col)details.push('估计'+row+col)
+   }
    for(const [key,label] of [['left','左手'],['right','右手']])if(a[key]>45)details.push(label+(a[key]>115?'举起':'前伸'))
    const contact=a.contact&&byId(s,a.contact.target)
    if(contact&&safe(a.contact.action))details.push('与'+contact.name+a.contact.action)
    lines.push(a.name+'：'+details.filter(safe).join('，')+'。')
  }
+ const tables=furniture(s).filter(([k])=>['茶几','桌子','课桌','讲台'].includes(k))
  const pairs=[]
  for(const [i,a] of s.people.entries())for(const b of s.people.slice(i+1)){
    const dx=b.x-a.x,dz=b.z-a.z,d=Math.hypot(dx,dz)
    const view=(p,sign)=>sign*(Math.sin(p.yaw*Math.PI/180)*dx+Math.cos(p.yaw*Math.PI/180)*dz)
-   const table=['茶几','桌子','课桌'].find(k=>s.items.has(k)&&blocks(a,b,k))
+   const table=tables.find(([,box])=>blocks(a,b,box))?.[0]
    const facing=[]
+   if(a.place==='课桌'&&b.place==='课桌'&&Math.abs(dx)>1.5&&Math.abs(dz)<.2)facing.push('隔着过道')
+   if(a.place==='课桌'&&b.place==='课桌'&&Math.abs(dz)>1)facing.push((dz>0?a:b).name+'的座位更靠前')
    if(d<.12)facing.push('站位可能重叠，待确认')
    else if(view(a,1)>d*.7&&view(b,-1)>d*.7){
      facing.push('相向')

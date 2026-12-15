@@ -5,7 +5,7 @@
   "dependencies": [],
   "js": "index.js",
   "author": "Spatial Director",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "auto_update": false,
   "hooks": {
     "activate": "onActivate",

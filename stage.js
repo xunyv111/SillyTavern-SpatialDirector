@@ -1,4 +1,4 @@
-import {props,clamp} from './scene.js'
+import {furniture,clamp} from './scene.js'
 export const colors=['#61e3ce','#ffbc75','#96b6ff','#f199b7','#cfacff','#e5e880']
 const rad=Math.PI/180
 // Local coordinates: vertical Y, forward +Z. Rotate around the pelvis.
@@ -47,7 +47,17 @@ export function stage(canvas,get,choose,change,signal){
    w=canvas.clientWidth;h=canvas.clientHeight;if(!w||!h)return
    const ratio=Math.min(devicePixelRatio,2)
    canvas.width=w*ratio;canvas.height=h*ratio;g.scale(ratio,ratio)
-   scale=Math.min(w/7.8,h/5.6)*zoom
+   const {scene,index}=get(),queue=[],tags=[]
+   const objects=furniture(scene)
+   scale=Math.min(w/7.8,h/5.6)
+   if(objects.length){
+     for(const [,[x,z,b,t,d]] of objects){
+       const [u]=project([x,t,z])
+       const span=Math.abs(u-w/2)/scale+Math.hypot(b,d)/2
+       scale=Math.min(scale,w*.48/span)
+     }
+   }
+   scale*=zoom
    g.lineCap='round';g.lineJoin='round'
    function line(p,q,color,width=1){
      g.beginPath();g.moveTo(p[0],p[1]);g.lineTo(q[0],q[1]);g.strokeStyle=color;g.lineWidth=width;g.stroke()
@@ -60,7 +70,6 @@ export function stage(canvas,get,choose,change,signal){
      line(project([i/2,0,-6]),project([i/2,0,6]),col)
      line(project([-6,0,i/2]),project([6,0,i/2]),col)
    }
-   const {scene,index}=get(),queue=[],tags=[]
    targets=[]
    function box(x,y,z,b,t,d){
      const points=[]
@@ -73,8 +82,22 @@ export function stage(canvas,get,choose,change,signal){
        }])
      }
    }
-   for(const k of scene.items){
-     const [x,z,b,t,d]=props[k]
+   for(const [k,[x,z,b,t,d]] of objects){
+     if(k==='课桌'){
+       box(x,0,z+.66,.45,.44,.42)
+       box(x,.44,z+.87,.45,.42,.05)
+       box(x,t-.07,z,b,.07,d)
+       for(const side of [-1,1])box(x+side*(b/2-.06),0,z,.06,t-.07,d*.8)
+       continue
+     }
+     if(k==='挂钟'){
+       const p=project([x,1.8,z])
+       queue.push([p[2],()=>{
+         dot(p,b*scale/2,'#819eb9');dot(p,b*scale*.42,'#19293c')
+         line(p,project([x,1.94,z]),'#deecfa',1.6);line(p,project([x+.1,1.8,z]),'#deecfa',1.6)
+       }])
+       continue
+     }
      box(x,k==='黑板'?.88:0,z,b,t,d)
      if(k==='沙发'||k==='单人椅')box(x,t,z+Math.sign(z)*d*.44,b,.48,.12)
    }
@@ -100,8 +123,14 @@ export function stage(canvas,get,choose,change,signal){
    const placed=[]
    for(const t of tags){
      const size=g.measureText(t.label).width+18
+     t.x=clamp(t.x,size/2+2,w-size/2-2)
      let y=t.y
      while(placed.some(b=>Math.abs(b.x-t.x)<(b.size+size)/2&&Math.abs(b.y-y)<25))y-=26
+     if(y<12){
+       y=12
+       while(placed.some(b=>Math.abs(b.x-t.x)<(b.size+size)/2&&Math.abs(b.y-y)<25))y+=26
+     }
+     if(Math.abs(t.y-y)>12)line([t.x,y],[t.x,t.y+8],t.color+'aa')
      placed.push({...t,y,size});targets.push({p:[t.x,y],i:t.i})
      g.fillStyle='#101c2a';g.fillRect(t.x-size/2,y-11,size,22)
      g.fillStyle=t.color;g.fillText(t.label,t.x,y+4)
