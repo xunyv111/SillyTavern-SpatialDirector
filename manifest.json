@@ -1,10 +1,11 @@
 {
   "display_name": "空间导演 · Spatial Director",
+  "generate_interceptor": "spatialDirectorPrepareV4",
   "loading_order": 10,
   "dependencies": [],
   "js": "index.js",
   "author": "Spatial Director",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "auto_update": false,
   "hooks": {
     "activate": "onActivate",

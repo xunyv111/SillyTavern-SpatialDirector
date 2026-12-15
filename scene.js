@@ -127,18 +127,140 @@ function parse(s,m,user,other){
    if(/放下双手|垂下双手/.test(line))a.left=a.right=0
  }
 }
+const startTag='<SpatialDirector>'
+export function cleanStory(text,stream=false){
+ if(typeof text!=='string')return text
+ const clean=text.replace(/<SpatialDirector>[\s\S]*?<\/SpatialDirector>/gi,'')
+ if(!stream)return clean
+ const at=clean.toLowerCase().indexOf(startTag.toLowerCase())
+ return at<0?clean:clean.slice(0,at)
+}
+const byId=(s,id)=>s.people.find(a=>a.id===id)
+function giveIds(s){
+ for(const person of s.people){
+   let key=[...s.book].find(([,name])=>person.name===name)?.[0]
+   if(!key){
+     let hash=0
+     for(const c of person.name)hash=(Math.imul(hash,31)+c.codePointAt(0))>>>0
+     key='M'+hash
+     while(s.book.has(key))key+='0'
+     s.book.set(key,person.name)
+   }
+   person.id=key
+ }
+}
+function check(ok,reason){if(!ok)throw new Error(reason)}
+function applyCommand(s,row){
+ check(Array.isArray(row)&&row.length>=2&&row.length<=5,'指令必须是数组')
+ const [op,id,x,y,z]=row
+ const count=n=>check(row.length===n,'参数数量不符')
+ if(op==='SCENE'){
+   check((row.length===2||row.length===3)&&safe(id),'场景名不合法')
+   const items=row.length===2?[]:x
+   check(Array.isArray(items)&&items.every(k=>typeof k==='string'&&Object.hasOwn(props,k)),'家具名称无效')
+   s.room=id;s.people=s.people.filter(a=>a.locked);s.items=new Set(items)
+   return
+ }
+ if(op==='CREATE'){
+   count(3)
+   check(typeof id==='string'&&/^P\d{3}$/.test(id)&&id!=='P000'&&!s.book.has(id)&&!s.ignored.has(id),'新 ID 格式错误或已占用')
+   const name=resolveName(s,x)
+   if(name===''){s.ignored.add(id);s.skipped++;return}
+   check(safe(x)&&safe(name)&&!nonPerson.test(name)&&!['我','你','他','她','它','不用'].includes(name),'姓名无效或已忽略')
+   check(s.book.size<64&&![...s.book.values()].includes(name),'重名或登记人数超限')
+   s.book.set(id,name)
+ }else if(s.ignored.has(id)||s.ignored.has(x)){s.skipped++;return}
+ else check(s.book.has(id),'未知人物 ID')
+ let a=byId(s,id)
+ if(op==='ENTER'||op==='CREATE'){
+   if(op==='ENTER')count(2)
+   if(!a){
+     check(s.people.length<16,'同场最多 16 人')
+     a={...actor(s.book.get(id),s.people.length),id,source:'AI 登记'}
+     s.people.push(a)
+   }
+   return
+ }
+ check(a,'人物尚未进场')
+ if(a.locked){s.skipped++;return}
+ a.source='AI 指令'
+ if(op==='EXIT'){count(2);s.people=s.people.filter(b=>b!==a);return}
+ if(op==='POSE'){count(3);check(poses.includes(x),'不支持的姿态');a.pose=x;return}
+ if(op==='MOVE'&&row.length===3){
+   check(typeof x==='string'&&Object.hasOwn(anchors,x),'未知位置')
+   locate(a,x,...anchors[x]);a.source='AI 指令'
+   if(Object.hasOwn(props,x))s.items.add(x)
+   if(x==='椅子')s.items.add('单人椅')
+   return
+ }
+ if(op==='HOLD'){count(3);check(safe(x),'物品名无效');a.held=x;a.hands='';return}
+ if(op==='RELEASE'){check(row.length===2||(row.length===3&&x===a.held),'放下的物品不符');a.held='';a.hands='';return}
+ check(['LOOK','MOVE','CONTACT'].includes(op),'未知操作')
+ const b=byId(s,x)
+ check(b&&b!==a,'目标不在场或指向自己')
+ if(op==='LOOK'){count(3);face(a,b);return}
+ if(op==='CONTACT'){
+   count(4);check(safe(y),'接触描述无效')
+   if(y==='解除'){delete a.contact;return}
+   check(Math.hypot(a.x-b.x,a.z-b.z)<=1.5,'接触前需先靠近')
+   a.contact={target:x,action:y};return
+ }
+ count(5)
+ const dirs={左侧:90,右侧:-90,身前:0,面前:0,身后:180,对面:0}
+ check(typeof y==='string'&&Object.hasOwn(dirs,y)&&Number.isFinite(z)&&z>=.1&&z<=10,'相对方向或距离无效')
+ const r=(b.yaw+dirs[y])*Math.PI/180
+ a.x=b.x+z*Math.sin(r);a.z=b.z+z*Math.cos(r);a.place=''
+ check(Math.abs(a.x)<=12&&Math.abs(a.z)<=12,'位置超出舞台')
+}
+function readCommands(s,text){
+ const parts=[...text.matchAll(/<SpatialDirector>([\s\S]*?)<\/SpatialDirector>/gi)]
+ s.raw=parts.at(-1)?.[1]?.trim().slice(0,8192)||''
+ if(!parts.length){s.status=/<SpatialDirector>/i.test(text)?'指令未闭合，保留原状态':'未收到指令，保留原状态';return}
+ try{
+   check(parts.length===1&&text.slice(parts[0].index+parts[0][0].length).trim()===''&&!/<SpatialDirector>/i.test(s.raw),'只接受末尾一个完整指令块')
+   check(parts[0][1].length<=8192,'指令过长')
+   let rows
+   try{rows=JSON.parse(s.raw)}catch{throw new Error('JSON 格式错误')}
+   check(Array.isArray(rows)&&rows.length<=64,'每轮最多 64 条指令')
+   const next={people:s.people.map(p=>({...p})),items:new Set(s.items),book:new Map(s.book),ignored:new Set(s.ignored),names:s.names,room:s.room,skipped:0}
+   for(const [i,row] of rows.entries()){
+     try{applyCommand(next,row)}catch(e){throw new Error('第 '+(i+1)+' 条 · '+e.message)}
+   }
+   for(const p of next.people){
+     const b=byId(next,p.contact?.target)
+     if(!b||Math.hypot(p.x-b.x,p.z-b.z)>1.5)delete p.contact
+   }
+   Object.assign(s,next)
+   for(const name of s.book.values())s.roster.add(name)
+   s.status='已处理 '+rows.length+' 条'+(s.skipped?'，跳过锁定项 '+s.skipped+' 条':'')
+ }catch(e){s.status='整轮未应用 · '+e.message}
+}
+export function instructions(s){
+ giveIds(s)
+ const list=[...s.book].map(([key,n])=>{
+   const a=byId(s,key)
+   return key+'='+n+(a?(a.locked?'(锁定)':'(在场)'):'(离场)')
+ }).join('，')
+ return [describe(s),'【空间导演】'+(s.room?'场景 '+s.room+'。':'')+'P001 是玩家。登记表 '+list+(s.ignored.size?'。禁用 ID '+[...s.ignored].join(','):''),
+ '先正常写剧情。最后另起一行输出且只输出一个 <SpatialDirector>JSON数组</SpatialDirector>，不用代码围栏。只记录已经发生的变化，含玩家本轮已完成的动作。首次请按正文补齐当前在场者。无变化输出 <SpatialDirector>[]</SpatialDirector>。',
+ '每条为数组。新人物 ["CREATE","P002","姓名"] 自动入场，用未占用的 P 加三位数字，勿重复登记。已登记者用原 ID，离场后先 ["ENTER","P001"] 才可操作。禁止改变锁定人物。',
+ '语法（ID和目标均为登记表中的字符串） ["EXIT",ID]、["POSE",ID,"站立/坐姿/蹲下/单膝跪/躺卧/俯身"]、["MOVE",ID,"门口/沙发/单人椅/床/落地窗"]、["MOVE",ID,目标,"左侧/右侧/身前/身后",米数]、["LOOK",ID,目标]、["HOLD",ID,"物品"]、["RELEASE",ID]、["CONTACT",ID,目标,"动作或解除"]、["SCENE","地点"]。斜线选一。首次建场或换场先 SCENE 清场再入场，可带家具，如 ["SCENE","客厅",["茶几","沙发"]]。已在场者不要重复登记。先靠近再接触。'].filter(Boolean).join('\n')
+}
 // Hash the active branch incrementally, including alternate replies.
-export function replay(chat,user='玩家',other='角色',edits={},strict=false){
+export function replay(chat,user='玩家',other='角色',edits={},strict=false,ai=false){
  const names=new Map(Object.entries(edits?.names||{}).filter(([a,b])=>safe(a)&&(safe(b)||b==='')))
  const roster=new Set([safe(user)?user:'玩家',...names.values()].filter(safe))
- const s={people:[],items:new Set(),key:'',names,strict,roster,candidates:new Set()}
+ const player=resolveName({names},safe(user)?user:'玩家')||'玩家'
+ const s={ignored:new Set(),book:new Map([['P001',player]]),status:'等待 AI 回复',raw:'',people:[],items:new Set(),key:'',names,strict,roster,candidates:new Set()}
  let h=2166136261
  for(const m of chat){
    if(m.is_system)continue
    const id=JSON.stringify([m.name,m.is_user,m.swipe_id??0,m.mes])
    for(let i=0;i<id.length;i++)h=Math.imul(h^id.charCodeAt(i),16777619)
    s.key='s'+(h>>>0).toString(36)
-   parse(s,m,safe(user)?user:'玩家',safe(other)?other:'角色')
+   if(ai){
+     if(!m.is_user)readCommands(s,String(m.mes||''))
+   }else parse(s,{...m,mes:cleanStory(m.mes)},safe(user)?user:'玩家',safe(other)?other:'角色')
    const saved=edits?.[s.key]
    if(Array.isArray(saved)){
      const current=new Set(s.people.map(p=>p.name))
@@ -156,7 +278,12 @@ export function replay(chat,user='玩家',other='角色',edits={},strict=false){
      // A previously unconfirmed actor can enter after an old snapshot was made.
      for(const p of s.people)if(!restored.has(p.name)&&!saved.some(q=>resolveName(s,q?.name)===p.name)&&!edits?.removed?.[s.key]?.includes?.(p.name))restored.set(p.name,p)
      s.people=[...restored.values()].slice(0,16)
+     if(ai)giveIds(s)
    }
+ }
+ if(ai)for(const p of s.people){
+   const b=byId(s,p.contact?.target)
+   if(!b||Math.hypot(p.x-b.x,p.z-b.z)>1.5)delete p.contact
  }
  return s
 }
@@ -176,6 +303,8 @@ export function describe(s){
  for(const a of s.people){
    const details=[a.source==='推测'?'推测'+a.pose:a.pose,fixedPlace(a.place)?a.place:'',a.head>15?'低头':a.head< -15?'仰头':'',safe(a.held)?(['左手','右手','双手'].includes(a.hands)?a.hands:'')+'持有'+a.held:'']
    for(const [key,label] of [['left','左手'],['right','右手']])if(a[key]>45)details.push(label+(a[key]>115?'举起':'前伸'))
+   const contact=a.contact&&byId(s,a.contact.target)
+   if(contact&&safe(a.contact.action))details.push('与'+contact.name+a.contact.action)
    lines.push(a.name+'：'+details.filter(safe).join('，')+'。')
  }
  const pairs=[]
