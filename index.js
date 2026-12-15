@@ -51,10 +51,10 @@ export function onActivate(){
  root.innerHTML=`<header><strong>空间导演</strong><small>SPATIAL DIRECTOR</small><div class="sd-controls"><button data-minus title="缩小窗口">−</button><button data-fit title="窗口复位">复位</button><button data-plus title="放大窗口">＋</button><button data-min title="收起为悬浮球">收起</button><button data-close title="关闭窗口，保留悬浮球">关闭</button></div></header>
  <main><section><canvas></canvas><div data-summary role="status"></div><nav><button data-home>视角复位</button><button data-top>俯视</button></nav>
  <div class="sd-hint">拖空白旋转 · 拖人物移动 · 滚轮缩放</div></section>
- <aside><div data-health><b>空间同步</b><p data-trace role="status"></p><button data-repair type="button">补生成空间数据</button><button data-undo-repair type="button" hidden>撤销补生成</button><p data-feedback></p></div><div data-review><b>待确认</b><p>确认后才会进场并写入提示。</p><div data-candidates></div></div><b>场内人物</b><div data-list></div>
+ <aside><div data-health><b>空间同步 · 末条回复</b><p data-trace role="status"></p><button data-repair type="button">补生成空间数据</button><button data-undo-repair type="button" hidden>撤销补生成</button><p data-feedback></p></div><div data-review><b>待确认</b><p>确认后才会进场并写入提示。</p><div data-candidates></div></div><b>场内人物</b><div data-list></div>
  <form><input maxlength="24" placeholder="输入姓名" required><button>添加</button><button type="button" data-rename>改名</button></form>
  <div data-fields><p data-source></p>
- <label><input type="checkbox" data-lock> 锁定人物，跳过 AI 调整</label><label>姿态<select>${poses.map(p=>'<option>'+p+'</option>').join('')}</select></label>
+ <label><input type="checkbox" data-lock> 保护本条手动调整</label><label>姿态<select>${poses.map(p=>'<option>'+p+'</option>').join('')}</select></label>
  ${[['yaw','朝向',-180,180],['head','低头',-60,60],['left','左臂',0,170],['right','右臂',0,170]].map(([k,n,min,max])=>'<label>'+n+'<input type="range" data-axis="'+k+'" min="'+min+'" max="'+max+'"><output></output></label>').join('')}
  <button data-release>放下物品</button> <button data-remove>移出</button> <button data-ignore>忽略此名</button></div>
  <details><summary>本聊天的名单与修正</summary><div data-names></div></details>
@@ -80,11 +80,12 @@ export function onActivate(){
    panel.hidden=!prefs.ai
    if(!scene||!prefs.ai)return
    const result=tracking||observed===scene.replyKey?probe:'unknown'
-   const messages={unknown:'未捕获该轮请求',present:'请求中已检测到规则',partial:'请求中的规则不完整',absent:'请求中未检测到规则'}
-   const missing=scene.replyKey&&!scene.valid
+   const messages={unknown:'没有该轮发送记录',present:'请求中已检测到规则',partial:'请求中的规则不完整',absent:'请求中未检测到规则'}
+   const missing=scene.replyKey&&(!scene.valid||scene.errors?.length>0)
    const hint=!prefs.inject?'注入已关闭':messages[result]
    const status=tracking?'等待回复':scene.status
    $('[data-trace]').textContent=hint+' · '+status
+   $('[data-raw]').title='仅显示最后一条 AI 回复的指令'
    panel.classList.toggle('sd-problem',!!missing&&!tracking)
    const btn=$('[data-repair]')
    const capable=typeof context()?.generateRaw==='function'&&typeof context()?.saveMetadataDebounced==='function'
@@ -97,12 +98,12 @@ export function onActivate(){
    return JSON.stringify([scopeOf(c),c.name1,c.name2,c.chatMetadata?.[id],c.chat.map(m=>[m.is_user,m.is_system,m.name,m.swipe_id,m.mes])])
  }
  $('[data-repair]').onclick=async()=>{
-   if(busy||tracking||!prefs.active||!prefs.ai||!scene?.replyKey||scene.key!==scene.replyKey||scene.valid)return
+   if(busy||tracking||!prefs.active||!prefs.ai||!scene?.replyKey||scene.key!==scene.replyKey||(scene.valid&&!scene.errors?.length))return
    const c=context()
    if(!c?.chatMetadata||scopeOf(c)!==scope||typeof c.generateRaw!=='function')return
    const base=replay(c.chat,c.name1,c.name2,c.chatMetadata[id],prefs.strict,true)
-   if(base.key!==scene.key||base.valid){refresh();return}
-   if(!window.confirm('将最近最多 4 条非系统消息（每条末尾最多 1800 字符）和空间状态发送给酒馆当前模型。会额外请求一次，可能计费。只保存到本分支，不改正文。继续吗？'))return
+   if(base.key!==scene.key||(base.valid&&!base.errors?.length)){refresh();return}
+   if(!window.confirm('将最后一条 AI 回复的剧情片段（末尾最多 6000 字符）和人物登记表发送给酒馆当前模型。会额外请求一次，可能计费。只保存到本分支，不改正文。继续吗？'))return
    const before=stamp(c),ticket=revision
    busy=true;feedback='';report()
    try{
@@ -150,7 +151,8 @@ export function onActivate(){
    report()
    const summary=$('[data-summary]')
    summary.textContent=(scene.room?scene.room+' · ':'')+scene.people.length+' 人在场'+(prefs.ai&&(!scene.people.length||/未应用|未闭合|未收到/.test(scene.status))?' · '+scene.status:'')
-   summary.classList.toggle('sd-warning',/未应用|未闭合/.test(scene.status))
+   summary.classList.toggle('sd-warning',!!scene.errors?.length||/未应用|未闭合/.test(scene.status))
+   if(scene.errors?.length)summary.textContent+=' · 已跳过 '+scene.errors.length+' 条冲突指令'
    const candidates=[...scene.candidates].reverse()
    $('[data-review]').hidden=!candidates.length
    $('[data-candidates]').replaceChildren(...candidates.slice(0,40).map(name=>{
@@ -194,9 +196,10 @@ export function onActivate(){
      refresh();$('[data-note]').textContent='当前聊天无法保存调整。';return
    }
    const edits=c.chatMetadata[id]??={}
-   if(reset){delete edits[scene.key];if(edits.removed)delete edits.removed[scene.key];refresh()}
+   const frames=prefs.ai?(edits.framesV6??={}):edits
+   if(reset){delete frames[scene.key];if(edits.removed)delete edits.removed[scene.key];refresh()}
    else{
-     edits[scene.key]=structuredClone(scene.people)
+     frames[scene.key]=structuredClone(scene.people)
      const removed=edits.removed??={}
      removed[scene.key]=[...scene.roster].filter(n=>!scene.people.some(p=>p.name===n))
      render()
