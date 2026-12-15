@@ -11,7 +11,7 @@ const actions=/^(?:正|也|仍|又|慢慢|轻轻|刚刚|从|在|把|将|向|朝|
 // Only infer names attached to an observable action. Never split ordinary words at 将/把/从.
 const actionStart=/^(?:正在|正|又|也|仍然|已经|缓缓|慢慢|轻轻|突然|悄悄)?(?:站在|站起|站立|坐在|坐下|坐到|躺在|蹲在|蹲下|跪在|单膝跪|举起|伸出|抬起|拿起|走到|走向|靠在|面向|抱着|起身|接过|推开|俯身|来到|离开|低头|抬头|转身|背对|看向|从.{1,12}(?:走出|走到|起身|站起))/
 const nonPerson=/(?:app|系统|旁白|助手|模拟器|世界书|剧本|游戏|群聊|场景|故事|通知|界面|设定|提示|narrator|system)$/i
-const invalidStart=/^(?:我|你|他|她|它|这|那|而|有|一|哪|特意|手里|手中|双手|左手|右手|身后|身旁|面前|此时|此刻|随后|然后|接着|终于|文件|身体|缓缓|轻轻|慢慢|突然|悄悄|两人|对方|众人|少女|少年|女孩|男孩|女人|男人|自己|原本|只见|下意识|声音|房间|门口|窗外|阳光|月光|空气|沙发|桌子|茶几|不禁|短跑|再次|顺势|依旧|已经|仍然|仿佛|似乎|默默|静静|小心|立刻|直接|不由|低声|说完|说着|连忙|赶紧|转而|随即|突然间)/
+const invalidStart=/^(?:不|无需|没|无须|别再|请勿|何必|可以|应该|需要|必须|我|你|他|她|它|这|那|而|有|一|哪|特意|手里|手中|双手|左手|右手|身后|身旁|面前|此时|此刻|随后|然后|接着|终于|文件|身体|缓缓|轻轻|慢慢|突然|悄悄|两人|对方|众人|少女|少年|女孩|男孩|女人|男人|自己|原本|只见|下意识|声音|房间|门口|窗外|阳光|月光|空气|沙发|桌子|茶几|不禁|短跑|再次|顺势|依旧|已经|仍然|仿佛|似乎|默默|静静|小心|立刻|直接|不由|低声|说完|说着|连忙|赶紧|转而|随即|突然间)/
 export function plausible(n){
  return safe(n)&&!nonPerson.test(n)&&!actions.test(n)&&!invalidStart.test(n)&&
    !/[的地得着了里上下来把将正也又还在从向]$/.test(n)&&
@@ -41,6 +41,10 @@ function parse(s,m,user,other){
  const get=name=>{
    name=resolveName(s,name)
    if(!safe(name))return
+   if(!s.roster.has(name)){
+     if(!s.strict && speaker(name) && !invalidStart.test(name))s.candidates.add(name)
+     return
+   }
    let a=s.people.find(p=>p.name===name)
    if(!a && s.people.length<16){a=actor(name,s.people.length); s.people.push(a)}
    return a
@@ -50,20 +54,21 @@ function parse(s,m,user,other){
  for(let line of body.split(/[，。！？；、\n,!?;]/)){
    line=line.trim().replace(/^[“「\s]+/,'')
    if(!line || /^(?:如果|假如|要是|想象|假设)/.test(line))continue
-   const names=[user,...[other,author].filter(speaker),...s.names.keys(),...s.people.map(p=>p.name)].filter(safe).sort((a,b)=>b.length-a.length)
+   const names=[user,...[other,author].filter(speaker),...s.roster,...s.names.keys(),...s.people.map(p=>p.name)].filter(safe).sort((a,b)=>b.length-a.length)
    let name=names.find(n=>line.startsWith(n))
    if(!name && /^我(?!们)/.test(line))name=user
    if(!name && /^你(?!们)/.test(line))name=m.is_user?(speaker(other)?other:null):user
    if(!name && /^[他她](?!们)/.test(line))name=a?.name||s.people.filter(p=>p.name!==user).at(-1)?.name||(speaker(other)?other:null)
-   if(!name && !s.strict)name=inferName(line)
+   if(!name)name=inferName(line)
+   if(/^(?:不用|无需|无须|不必|没有|不曾|不能|别再|请勿)/.test(line))continue
    if(name && resolveName(s,name)===''){a=null;continue}
    if(name){
      if(a && name!==a.name)previous=a
      a=get(name)
      line=line.slice(line.startsWith(name)?name.length:1)
    }
-   if(!a && speaker(author) && actionStart.test(line))a=get(author)
-   if(!a || /^(?:没有|并未|不曾|准备|打算|想要|试图|如果|还没)/.test(line))continue
+   if(!name && !a && speaker(author) && actionStart.test(line))a=get(author)
+   if(!a || /^(?:不用|不必|无需|不能|没有|并未|不曾|准备|打算|想要|试图|如果|还没)/.test(line))continue
    if(/离开(?:了)?(?:房间|客厅|现场)|走出(?:了)?房间/.test(line)){
      s.people=s.people.filter(p=>p!==a); a=null;continue
    }
@@ -125,7 +130,8 @@ function parse(s,m,user,other){
 // Hash the active branch incrementally, including alternate replies.
 export function replay(chat,user='玩家',other='角色',edits={},strict=false){
  const names=new Map(Object.entries(edits?.names||{}).filter(([a,b])=>safe(a)&&(safe(b)||b==='')))
- const s={people:[],items:new Set(),key:'',names,strict}
+ const roster=new Set([safe(user)?user:'玩家',...names.values()].filter(safe))
+ const s={people:[],items:new Set(),key:'',names,strict,roster,candidates:new Set()}
  let h=2166136261
  for(const m of chat){
    if(m.is_system)continue
@@ -139,10 +145,16 @@ export function replay(chat,user='玩家',other='角色',edits={},strict=false){
      const restored=new Map()
      for(const p of saved){
        const name=resolveName(s,p?.name)
+       if(!roster.has(name)){
+         if(!strict&&plausible(name))s.candidates.add(name)
+         continue
+       }
        if(!safe(name)||!poses.includes(p.pose)||![p.x,p.z,p.yaw,p.left,p.right,p.head].every(Number.isFinite))continue
        if(!current.has(name)&&p.source!=='手动'&&!names.has(p.name))continue
        restored.set(name,{...p,name})
      }
+     // A previously unconfirmed actor can enter after an old snapshot was made.
+     for(const p of s.people)if(!restored.has(p.name)&&!saved.some(q=>resolveName(s,q?.name)===p.name)&&!edits?.removed?.[s.key]?.includes?.(p.name))restored.set(p.name,p)
      s.people=[...restored.values()].slice(0,16)
    }
  }

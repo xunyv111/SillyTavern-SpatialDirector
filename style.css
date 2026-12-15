@@ -29,9 +29,9 @@
 #spatial-director-settings label{display:flex;align-items:center;gap:5px}
 #spatial-director-settings input{accent-color:#61e3ce}
 #spatial-director-open:disabled{opacity:.5}
-#spatial-director-ball{position:fixed;z-index:29998;display:grid;place-items:center;width:50px;height:50px;box-shadow:0 4px 18px #0007;border-radius:50%;border:1px solid #65e2cd;background:#112839;color:#65e2cd;touch-action:none;cursor:grab;padding:0;margin:0}
+#spatial-director-ball{position:fixed;z-index:2147483000;display:grid;place-items:center;width:50px;height:50px;box-shadow:0 4px 18px #0007;border-radius:50%;border:1px solid #65e2cd;background:#112839;color:#65e2cd;touch-action:none;cursor:grab;padding:0;margin:0}
 #spatial-director[hidden],#spatial-director-ball[hidden],#spatial-director [hidden]{display:none!important}
-#spatial-director{position:fixed;inset:auto;max-width:none;max-height:none;z-index:29999;display:flex;flex-direction:column;container-type:inline-size;overscroll-behavior:contain;isolation:isolate}
+#spatial-director{position:fixed;inset:auto;max-width:none;max-height:none;z-index:2147482999;display:flex;flex-direction:column;container-type:inline-size;overscroll-behavior:contain;isolation:isolate}
 #spatial-director header{position:sticky;top:0;z-index:1;background:#142236;cursor:grab;user-select:none;touch-action:none;padding:10px 14px;gap:10px}
 #spatial-director header strong{white-space:nowrap}
 #spatial-director .sd-controls{display:flex;gap:5px;margin-left:auto;align-items:center}
@@ -53,3 +53,12 @@
  #spatial-director .sd-controls button{padding:6px;font-size:12px}
  #spatial-director .sd-controls{gap:3px}
 }
+
+#spatial-director-ball{box-sizing:border-box;opacity:1;visibility:visible;pointer-events:auto;user-select:none;line-height:1;transform:none;min-width:50px;min-height:50px}
+#spatial-director-ball[aria-expanded=true]{background:#61e3ce;color:#102a39;box-shadow:0 0 0 4px #61e3ce26,0 4px 16px #0006}
+#spatial-director [data-review]{border-bottom:1px solid #34485d;margin-bottom:12px;padding-bottom:10px}
+#spatial-director [data-review] p{margin:4px 0}
+#spatial-director [data-candidates]{max-height:150px;overflow:auto}
+#spatial-director [data-candidates]>div{display:flex;gap:6px;margin-top:4px}
+#spatial-director [data-candidates] button:first-child{flex:1;color:#61e3ce;text-align:left}
+#spatial-director-settings [data-locate]{border:1px solid #34485d;background:#1e2c3f;color:#61e3ce;padding:6px 10px;border-radius:7px;cursor:pointer}

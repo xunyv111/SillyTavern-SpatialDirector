@@ -1,4 +1,4 @@
-// Modeless panel. Closing hides the launcher as well, without changing the engine.
+// The launcher and the modeless panel have independent visibility.
 export function floating(root,settings,prefs,persist,signal,refresh){
  const ball=document.createElement('button')
  ball.id='spatial-director-ball'
@@ -21,21 +21,27 @@ export function floating(root,settings,prefs,persist,signal,refresh){
    const height=Math.min(innerHeight-12,Math.max(300,Number(prefs.height)||740))
    root.style.width=width+'px';root.style.height=height+'px'
    place(root,prefs.x??(innerWidth-width)/2,prefs.y??(innerHeight-height)/2)
-   place(ball,prefs.bx??innerWidth-68,prefs.by??innerHeight*.67)
+   const form=document.getElementById('send_form')?.getBoundingClientRect()
+   const y=form?.top>100?form.top-72:innerHeight-140
+   const x=form?.width>120?form.right-62:innerWidth-64
+   place(ball,prefs.bx??x,prefs.by??y)
  }
  function sync(){
    toggle.checked=prefs.active;showBall.checked=prefs.ball
    open.disabled=!prefs.active
    if(!prefs.active)root.hidden=true
-   ball.hidden=!prefs.active||!prefs.ball||!root.hidden
+   ball.hidden=!prefs.active||!prefs.ball
+   ball.setAttribute('aria-expanded',String(!root.hidden))
+   ball.title=root.hidden?'打开空间导演 · 拖动可移位':'收起空间导演 · 拖动可移位'
+   ball.setAttribute('aria-label',ball.title.split(' · ')[0])
    layout()
  }
  function show(){
    if(!prefs.active)return
    root.hidden=false;sync();refresh()
  }
- function hide(keep){
-   root.hidden=true;prefs.ball=keep;sync();persist()
+ function hide(){
+   root.hidden=true;sync()
  }
  function drag(handle,el){
    let start=null,moved=false
@@ -59,7 +65,7 @@ export function floating(root,settings,prefs,persist,signal,refresh){
      }
      start=null
    },opts)
-   if(handle===ball)ball.onclick=e=>{if(!moved||!e.detail)show();moved=false}
+   if(handle===ball)ball.onclick=e=>{if(!moved||!e.detail)root.hidden?show():hide();moved=false}
  }
  function resize(factor){
    if(factor){
@@ -69,17 +75,25 @@ export function floating(root,settings,prefs,persist,signal,refresh){
    }else for(const k of ['x','y','width','height'])delete prefs[k]
    layout();persist()
  }
+ settings.querySelector('[data-locate]').onclick=()=>{
+   delete prefs.bx;delete prefs.by
+   prefs.ball=true;prefs.active=true;sync();persist();refresh()
+ }
  open.onclick=show
  showBall.onchange=()=>{prefs.ball=showBall.checked;sync();persist()}
- toggle.onchange=()=>{prefs.active=toggle.checked;if(prefs.active)prefs.ball=true;sync();persist();refresh()}
- q('[data-min]').onclick=()=>hide(true)
- q('[data-close]').onclick=()=>hide(false)
+ toggle.onchange=()=>{prefs.active=toggle.checked;sync();persist();refresh()}
+ q('[data-min]').onclick=()=>hide()
+ q('[data-close]').onclick=()=>hide()
  q('[data-minus]').onclick=()=>resize(.85)
  q('[data-plus]').onclick=()=>resize(1.18)
  q('[data-fit]').onclick=()=>resize(0)
- root.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();hide(true)}},opts)
+ root.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();hide()}},opts)
  drag(q('header'),root);drag(ball,ball)
  window.addEventListener('resize',layout,opts)
- signal.addEventListener('abort',()=>ball.remove())
+ const observer=new ResizeObserver(layout)
+ const form=document.getElementById('send_form')
+ if(form)observer.observe(form)
+ window.visualViewport?.addEventListener('resize',layout,opts)
+ signal.addEventListener('abort',()=>{observer.disconnect();ball.remove()})
  sync()
 }

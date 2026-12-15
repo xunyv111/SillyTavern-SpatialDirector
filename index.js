@@ -14,7 +14,10 @@ export function onActivate(){
  }
  const ctrl=new AbortController(),signal=ctrl.signal
  const prefs={active:true,ball:true,inject:true,strict:false,...host.extensionSettings?.[id]}
+ // In 0.2 closing the window also wrote ball=false. Give the new launcher a separate preference.
+ prefs.ball=prefs.launcherVisible!==false
  function persist(){
+   prefs.launcherVisible=prefs.ball
    const c=context()
    if(!c?.extensionSettings)return
    c.extensionSettings[id]={...c.extensionSettings[id],...prefs}
@@ -23,20 +26,20 @@ export function onActivate(){
  const settings=document.createElement('div'),root=document.createElement('div')
  settings.id=id+'-settings'
  settings.innerHTML=`<label><input type="checkbox" data-power> 启用空间导演</label>
- <label><input type="checkbox" data-ball> 显示悬浮球</label>
- <label title="仅匹配玩家、角色、发言人和手动添加或校正的人名"><input type="checkbox" data-strict> 仅识别已知人物</label>
+ <label><input type="checkbox" data-ball> 显示悬浮球</label><button type="button" data-locate>找回悬浮球</button>
+ <label title="仅使用当前聊天已确认的名单，关闭自动推荐"><input type="checkbox" data-strict> 不推荐新名字</label>
  <button id="spatial-director-open" type="button">打开空间导演</button>`
  root.id=id;root.hidden=true;root.setAttribute('role','dialog');root.setAttribute('aria-label','空间导演')
- root.innerHTML=`<header><strong>空间导演</strong><small>SPATIAL DIRECTOR</small><div class="sd-controls"><button data-minus title="缩小窗口">−</button><button data-fit title="窗口复位">复位</button><button data-plus title="放大窗口">＋</button><button data-min title="收起为悬浮球">收起</button><button data-close title="隐藏窗口和悬浮球，可在扩展设置重新打开">关闭</button></div></header>
+ root.innerHTML=`<header><strong>空间导演</strong><small>SPATIAL DIRECTOR</small><div class="sd-controls"><button data-minus title="缩小窗口">−</button><button data-fit title="窗口复位">复位</button><button data-plus title="放大窗口">＋</button><button data-min title="收起为悬浮球">收起</button><button data-close title="关闭窗口，保留悬浮球">关闭</button></div></header>
  <main><section><canvas></canvas><nav><button data-home>视角复位</button><button data-top>俯视</button></nav>
  <div class="sd-hint">拖空白旋转 · 拖人物移动 · 滚轮缩放</div></section>
- <aside><b>场内人物</b><div data-list></div>
+ <aside><div data-review><b>待确认</b><p>确认后才会进场并写入提示。</p><div data-candidates></div></div><b>场内人物</b><div data-list></div>
  <form><input maxlength="24" placeholder="输入姓名" required><button>添加</button><button type="button" data-rename>改名</button></form>
  <div data-fields><p data-source></p>
  <label>姿态<select>${poses.map(p=>'<option>'+p+'</option>').join('')}</select></label>
  ${[['yaw','朝向',-180,180],['head','低头',-60,60],['left','左臂',0,170],['right','右臂',0,170]].map(([k,n,min,max])=>'<label>'+n+'<input type="range" data-axis="'+k+'" min="'+min+'" max="'+max+'"><output></output></label>').join('')}
  <button data-release>放下物品</button> <button data-remove>移出</button> <button data-ignore>忽略此名</button></div>
- <details><summary>本聊天的姓名修正</summary><div data-names></div></details>
+ <details><summary>本聊天的名单与修正</summary><div data-names></div></details>
  <p data-note></p><button data-reset>撤销本条手动调整</button></aside></main>
  <footer><b>下一轮空间提示</b><label><input type="checkbox" checked> 启用注入</label><pre></pre></footer>`
  const mount=document.getElementById('extensions_settings')||document.body
@@ -59,9 +62,18 @@ export function onActivate(){
    const text=describe(scene)
    inject(prefs.active&&prefs.inject?text:'')
    if(root.hidden)return
+   const candidates=[...scene.candidates].reverse()
+   $('[data-review]').hidden=!candidates.length
+   $('[data-candidates]').replaceChildren(...candidates.slice(0,40).map(name=>{
+     const row=document.createElement('div')
+     const accept=document.createElement('button'),ignore=document.createElement('button')
+     accept.textContent='＋ '+name;accept.title='确认 '+name;accept.onclick=()=>correct(name,name)
+     ignore.textContent='忽略';ignore.onclick=()=>correct(name,'')
+     row.append(accept,ignore);return row
+   }))
    $('[data-names]').replaceChildren(...[...scene.names].map(([orig,value])=>{
      const b=document.createElement('button')
-     b.textContent=orig+' → '+(value||'已忽略')+' · 撤销'
+     b.textContent=(orig===value?orig:orig+' → '+(value||'已忽略'))+' · 撤销'
      b.onclick=()=>correct(orig,null)
      return b
    }))
@@ -89,8 +101,13 @@ export function onActivate(){
      refresh();$('[data-note]').textContent='当前聊天无法保存调整。';return
    }
    const edits=c.chatMetadata[id]??={}
-   if(reset){delete edits[scene.key];refresh()}
-   else{edits[scene.key]=structuredClone(scene.people);render()}
+   if(reset){delete edits[scene.key];if(edits.removed)delete edits.removed[scene.key];refresh()}
+   else{
+     edits[scene.key]=structuredClone(scene.people)
+     const removed=edits.removed??={}
+     removed[scene.key]=[...scene.roster].filter(n=>!scene.people.some(p=>p.name===n))
+     render()
+   }
    c.saveMetadataDebounced()
  }
  function change(data){
@@ -136,10 +153,15 @@ export function onActivate(){
  $('form').onsubmit=e=>{
    e.preventDefault()
    const input=$('form input'),name=input.value.trim()
-   if(!safe(name)||scene.names.has(name)||scene.people.length>=16||scene.people.some(a=>a.name===name)){
+   if(!safe(name)||(scene.names.has(name)&&scene.names.get(name)!==name)||scene.people.length>=16||scene.people.some(a=>a.name===name)){
      $('[data-note]').textContent='请输入不重复的姓名，最多 16 人。';return
    }
-   index=scene.people.length;scene.people.push({...actor(name,index),source:'手动'});input.value='';save()
+   if(!scene.names.has(name))correct(name,name)
+   input.value=''
+   if(!scene.roster.has(name))return
+   if(!scene.people.some(p=>p.name===name)){
+     index=scene.people.length;scene.people.push({...actor(name,index),source:'手动'});save()
+   }
  }
  const events=['CHAT_CHANGED','MESSAGE_RECEIVED','MESSAGE_SENT','MESSAGE_EDITED','MESSAGE_DELETED','MESSAGE_UPDATED','MESSAGE_SWIPED','MESSAGE_SWIPE_DELETED','GENERATION_AFTER_COMMANDS','GENERATION_ENDED']
  const subs=events.filter(k=>host.eventTypes[k]).map(k=>[host.eventTypes[k],k==='GENERATION_AFTER_COMMANDS'?refresh:()=>refresh()])
