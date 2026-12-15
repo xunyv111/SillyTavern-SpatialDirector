@@ -1,5 +1,5 @@
 import {floating} from './floating.js'
-import {describe,replay,poses,actor,safe,cleanStory,instructions} from './scene.js'
+import {describe,replay,poses,actor,safe,cleanStory,instructions,probeRules,repairInput,validateRepair} from './scene.js'
 import {stage,colors} from './stage.js'
 
 const id='spatial-director'
@@ -51,7 +51,7 @@ export function onActivate(){
  root.innerHTML=`<header><strong>空间导演</strong><small>SPATIAL DIRECTOR</small><div class="sd-controls"><button data-minus title="缩小窗口">−</button><button data-fit title="窗口复位">复位</button><button data-plus title="放大窗口">＋</button><button data-min title="收起为悬浮球">收起</button><button data-close title="关闭窗口，保留悬浮球">关闭</button></div></header>
  <main><section><canvas></canvas><div data-summary role="status"></div><nav><button data-home>视角复位</button><button data-top>俯视</button></nav>
  <div class="sd-hint">拖空白旋转 · 拖人物移动 · 滚轮缩放</div></section>
- <aside><div data-review><b>待确认</b><p>确认后才会进场并写入提示。</p><div data-candidates></div></div><b>场内人物</b><div data-list></div>
+ <aside><div data-health><b>空间同步</b><p data-trace role="status"></p><button data-repair type="button">补生成空间数据</button><button data-undo-repair type="button" hidden>撤销补生成</button><p data-feedback></p></div><div data-review><b>待确认</b><p>确认后才会进场并写入提示。</p><div data-candidates></div></div><b>场内人物</b><div data-list></div>
  <form><input maxlength="24" placeholder="输入姓名" required><button>添加</button><button type="button" data-rename>改名</button></form>
  <div data-fields><p data-source></p>
  <label><input type="checkbox" data-lock> 锁定人物，跳过 AI 调整</label><label>姿态<select>${poses.map(p=>'<option>'+p+'</option>').join('')}</select></label>
@@ -64,14 +64,81 @@ export function onActivate(){
  mount.append(settings);document.body.append(root)
  const $=q=>root.querySelector(q)
  let scene,index=0,scope
+ let tracking=false,probe='unknown',observed='',busy=false,feedback='',revision=0
+ const scopeOf=c=>JSON.stringify([c?.groupId,c?.characterId,c?.chatId])
+ function resetTrace(){
+   revision++;tracking=false;probe='unknown';observed='';feedback=''
+ }
+ function trace(data,dry){
+   if(!tracking||dry||busy||['quiet','impersonate'].includes(data?.type))return
+   const state=probeRules(data)
+   if(state!=='unknown')probe=state
+   report()
+ }
+ function report(){
+   const panel=$('[data-health]')
+   panel.hidden=!prefs.ai
+   if(!scene||!prefs.ai)return
+   const result=tracking||observed===scene.replyKey?probe:'unknown'
+   const messages={unknown:'未捕获该轮请求',present:'请求中已检测到规则',partial:'请求中的规则不完整',absent:'请求中未检测到规则'}
+   const missing=scene.replyKey&&!scene.valid
+   const hint=!prefs.inject?'注入已关闭':messages[result]
+   const status=tracking?'等待回复':scene.status
+   $('[data-trace]').textContent=hint+' · '+status
+   panel.classList.toggle('sd-problem',!!missing&&!tracking)
+   const btn=$('[data-repair]')
+   const capable=typeof context()?.generateRaw==='function'&&typeof context()?.saveMetadataDebounced==='function'
+   btn.disabled=busy||tracking||!capable||!missing||scene.replyKey!==scene.key
+   btn.textContent=busy?'正在补生成…':'补生成空间数据'
+   $('[data-undo-repair]').hidden=!scene.repaired||scene.replyKey!==scene.key
+   $('[data-feedback]').textContent=feedback||(!capable?'当前宿主缺少补生成接口':missing&&scene.replyKey!==scene.key?'只可补生成当前末条 AI 回复':missing?'点击并确认后额外请求一次，可能计费。':'')
+ }
+ function stamp(c){
+   return JSON.stringify([scopeOf(c),c.name1,c.name2,c.chatMetadata?.[id],c.chat.map(m=>[m.is_user,m.is_system,m.name,m.swipe_id,m.mes])])
+ }
+ $('[data-repair]').onclick=async()=>{
+   if(busy||tracking||!prefs.active||!prefs.ai||!scene?.replyKey||scene.key!==scene.replyKey||scene.valid)return
+   const c=context()
+   if(!c?.chatMetadata||scopeOf(c)!==scope||typeof c.generateRaw!=='function')return
+   const base=replay(c.chat,c.name1,c.name2,c.chatMetadata[id],prefs.strict,true)
+   if(base.key!==scene.key||base.valid){refresh();return}
+   if(!window.confirm('将最近最多 4 条非系统消息（每条末尾最多 1800 字符）和空间状态发送给酒馆当前模型。会额外请求一次，可能计费。只保存到本分支，不改正文。继续吗？'))return
+   const before=stamp(c),ticket=revision
+   busy=true;feedback='';report()
+   try{
+     const result=await c.generateRaw(repairInput(c.chat,base))
+     const now=context()
+     if(signal.aborted||ticket!==revision||!prefs.active||!prefs.ai||!now?.chatMetadata||before!==stamp(now))return
+     let patch
+     try{patch=validateRepair(base,result)}
+     catch(e){feedback='未保存 · '+e.message;return}
+     const meta=now.chatMetadata[id]??={}
+     const repairs=meta.repairs??={}
+     repairs[base.key]=patch
+     now.saveMetadataDebounced()
+     refresh()
+   }catch{
+     if(ticket===revision)feedback='补生成失败，请检查模型连接或上下文长度。'
+   }finally{
+     busy=false
+     if(!signal.aborted)report()
+   }
+ }
+ $('[data-undo-repair]').onclick=()=>{
+   const c=context()
+   if(!scene?.repaired||!c?.chatMetadata?.[id]?.repairs||scopeOf(c)!==scope||scene.replyKey!==scene.key)return
+   delete c.chatMetadata[id].repairs[scene.key]
+   c.saveMetadataDebounced();feedback='';refresh()
+ }
  const inject=text=>context()?.setExtensionPrompt(id,text,1,1,false,0)
  const renderer=stage($('canvas'),()=>({scene,index}),i=>{index=i;render()},change,signal)
  function refresh(type){
-   if(!prefs.active){scene=null;inject('');return}
+   if(!prefs.active){resetTrace();scene=null;inject('');return}
    const c=context(),all=c?.chat||[]
    const chat=type==='swipe'?all.filter(m=>!m.is_system).slice(0,-1):all
    const old=scene?.people[index]?.name
-   scope=JSON.stringify([c?.groupId,c?.characterId,c?.chatId])
+   if(scope!==scopeOf(c))resetTrace()
+   scope=scopeOf(c)
    scene=replay(chat,c?.name1,c?.name2,c?.chatMetadata?.[id],prefs.strict,prefs.ai)
    index=Math.max(0,scene.people.findIndex(a=>a.name===old))
    render()
@@ -80,6 +147,7 @@ export function onActivate(){
    const text=prefs.ai?instructions(scene):describe(scene)
    inject(prefs.active&&prefs.inject?text:'')
    if(root.hidden)return
+   report()
    const summary=$('[data-summary]')
    summary.textContent=(scene.room?scene.room+' · ':'')+scene.people.length+' 人在场'+(prefs.ai&&(!scene.people.length||/未应用|未闭合|未收到/.test(scene.status))?' · '+scene.status:'')
    summary.classList.toggle('sd-warning',/未应用|未闭合/.test(scene.status))
@@ -168,7 +236,7 @@ export function onActivate(){
  $('[data-lock]').onchange=e=>change({locked:e.target.checked})
  const strict=settings.querySelector('[data-strict]')
  strict.parentElement.hidden=prefs.ai
- ai.onchange=()=>{prefs.ai=ai.checked;strict.parentElement.hidden=prefs.ai;persist();refresh()}
+ ai.onchange=()=>{resetTrace();prefs.ai=ai.checked;strict.parentElement.hidden=prefs.ai;persist();refresh()}
  strict.checked=prefs.strict
  strict.onchange=()=>{prefs.strict=strict.checked;persist();refresh()}
  $('footer input[type=checkbox]').checked=prefs.inject
@@ -195,7 +263,27 @@ export function onActivate(){
    }
  }
  const events=['CHAT_CHANGED','MESSAGE_RECEIVED','MESSAGE_SENT','MESSAGE_EDITED','MESSAGE_DELETED','MESSAGE_UPDATED','MESSAGE_SWIPED','MESSAGE_SWIPE_DELETED','GENERATION_AFTER_COMMANDS','GENERATION_ENDED']
- const subs=events.filter(k=>host.eventTypes[k]).map(k=>[host.eventTypes[k],k==='GENERATION_AFTER_COMMANDS'?refresh:()=>refresh()])
+ const subs=[]
+ function listen(key,fn){if(host.eventTypes[key])subs.push([host.eventTypes[key],fn])}
+ for(const k of events){
+   if(k==='GENERATION_AFTER_COMMANDS')continue
+   listen(k,()=>{
+     if(['CHAT_CHANGED','MESSAGE_SWIPED','MESSAGE_EDITED','MESSAGE_DELETED','MESSAGE_SWIPE_DELETED'].includes(k))resetTrace()
+     if(k==='MESSAGE_RECEIVED')feedback=''
+     refresh()
+     if(k==='MESSAGE_RECEIVED'&&tracking&&scene){observed=scene.replyKey;tracking=false;report()}
+     if(k==='GENERATION_ENDED'){tracking=false;report()}
+   })
+ }
+ listen('GENERATION_AFTER_COMMANDS',(type,options,dry)=>{
+   if(dry||['quiet','impersonate'].includes(type))return
+   refresh(type)
+   revision++;tracking=prefs.active&&prefs.ai;probe='unknown';feedback='';observed=''
+   report()
+ })
+ listen('GENERATION_STOPPED',()=>{tracking=false;report()})
+ listen('GENERATE_AFTER_DATA',trace)
+ listen('CHAT_COMPLETION_SETTINGS_READY',trace)
  for(const [event,fn] of subs)host.eventSource.on(event,fn)
  stop=()=>{
    for(const [event,fn] of subs)host.eventSource.removeListener(event,fn)

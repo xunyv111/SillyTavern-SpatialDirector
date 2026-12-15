@@ -66,3 +66,10 @@
 #spatial-director [data-summary]{position:absolute;top:12px;right:12px;max-width:calc(100% - 184px);border-radius:8px;padding:6px 9px;color:#77eddb;background:#102633e8;font-size:12px;line-height:1.4;pointer-events:none;overflow-wrap:anywhere}
 #spatial-director [data-summary].sd-warning{color:#ffcf96;background:#38281bee}
 @container(max-width:460px){#spatial-director [data-summary]{top:56px;left:12px;right:auto;max-width:calc(100% - 42px)}}
+
+#spatial-director [data-health]{background:#17283b;border-left:3px solid #61e3ce;border-radius:6px;padding:9px 11px;margin-bottom:14px}
+#spatial-director [data-health].sd-problem{border-color:#ffbc75}
+#spatial-director [data-health] p{margin:5px 0;line-height:1.5}
+#spatial-director [data-health] p:empty{display:none}
+#spatial-director [data-health] button{font-size:12px;padding:5px 8px;margin:3px 4px 0 0}
+#spatial-director [data-repair]:enabled{color:#102535;background:#61e3ce}
