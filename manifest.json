@@ -1,0 +1,16 @@
+{
+  "display_name": "空间导演 · Spatial Director",
+  "loading_order": 10,
+  "dependencies": [],
+  "js": "index.js",
+  "author": "Spatial Director",
+  "version": "0.1.0",
+  "auto_update": false,
+  "hooks": {
+    "activate": "onActivate",
+    "disable": "onDisable",
+    "enable": "onActivate"
+  },
+  "css": "style.css",
+  "minimum_client_version": "1.19.1"
+}
